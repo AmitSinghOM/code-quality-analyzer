@@ -59,7 +59,7 @@ Repository = "https://github.com/AmitSinghOM/code-quality-analyzer"
 # wheels (abi3) for every supported interpreter. Ranges track the grammar
 # ABI the tree-sitter runtime accepts.
 deep = [
-    "tree-sitter>=0.25,<0.27",
+    "tree-sitter>=0.25,<0.28",
     "tree-sitter-go>=0.23,<0.26",
     "tree-sitter-c>=0.23,<0.25",
     "tree-sitter-cpp>=0.23,<0.24",
