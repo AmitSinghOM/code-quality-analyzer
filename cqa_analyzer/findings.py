@@ -52,6 +52,9 @@ class Finding:
     message: str
     location: Location
     remediation: str
+    evidence: str = "unspecified"
+    """``lexical``, ``syntax`` or ``dataflow`` for built-in rules (stamped by
+    the scanner from rule metadata); plugin rules may set their own."""
 
     def as_dict(self) -> dict:
         return {
@@ -62,4 +65,5 @@ class Finding:
             "message": self.message,
             "location": self.location.as_dict(),
             "remediation": self.remediation,
+            "evidence": self.evidence,
         }

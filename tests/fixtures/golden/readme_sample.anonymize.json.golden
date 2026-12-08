@@ -1,7 +1,7 @@
 {
-  "schema_version": "1.14.0",
+  "schema_version": "1.15.0",
   "analyzer_version": "3.5.0",
-  "ruleset_version": "2.27.0",
+  "ruleset_version": "3.0.0",
   "scoring_policy_version": "2.1.0",
   "configuration_fingerprint": "7f2042db6205d44e3ce413ff9080011ffc8edd6904b18c87b1268e1331ccdf62",
   "language_adapters": {
@@ -12,7 +12,7 @@
     "kotlin": "1.0.0",
     "python": "1.0.0",
     "rust": "1.0.0",
-    "typescript": "1.0.0"
+    "typescript": "1.1.0"
   },
   "project": "anonymized-project",
   "privacy": {
@@ -176,7 +176,8 @@
         "end_line": 16,
         "end_column": 24
       },
-      "remediation": "Review the local rule documentation for remediation guidance."
+      "remediation": "Review the local rule documentation for remediation guidance.",
+      "evidence": "syntax"
     },
     {
       "rule_id": "PY-SEC-004",
@@ -191,7 +192,8 @@
         "end_line": 24,
         "end_column": 66
       },
-      "remediation": "Review the local rule documentation for remediation guidance."
+      "remediation": "Review the local rule documentation for remediation guidance.",
+      "evidence": "syntax"
     },
     {
       "rule_id": "PY-COR-002",
@@ -206,7 +208,8 @@
         "end_line": 27,
         "end_column": 25
       },
-      "remediation": "Review the local rule documentation for remediation guidance."
+      "remediation": "Review the local rule documentation for remediation guidance.",
+      "evidence": "syntax"
     }
   ],
   "suppressed_findings": [],

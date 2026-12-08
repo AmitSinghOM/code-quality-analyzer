@@ -1,7 +1,7 @@
 {
-  "schema_version": "1.14.0",
+  "schema_version": "1.15.0",
   "analyzer_version": "3.5.0",
-  "ruleset_version": "2.27.0",
+  "ruleset_version": "3.0.0",
   "scoring_policy_version": "2.1.0",
   "configuration_fingerprint": "7f2042db6205d44e3ce413ff9080011ffc8edd6904b18c87b1268e1331ccdf62",
   "language_adapters": {
@@ -12,7 +12,7 @@
     "kotlin": "1.0.0",
     "python": "1.0.0",
     "rust": "1.0.0",
-    "typescript": "1.0.0"
+    "typescript": "1.1.0"
   },
   "project": "anonymized-project",
   "privacy": {
@@ -181,7 +181,8 @@
         "end_line": 27,
         "end_column": 46
       },
-      "remediation": "Review the local rule documentation for remediation guidance."
+      "remediation": "Review the local rule documentation for remediation guidance.",
+      "evidence": "syntax"
     },
     {
       "rule_id": "PY-SEC-003",
@@ -196,7 +197,8 @@
         "end_line": 38,
         "end_column": 26
       },
-      "remediation": "Review the local rule documentation for remediation guidance."
+      "remediation": "Review the local rule documentation for remediation guidance.",
+      "evidence": "syntax"
     },
     {
       "rule_id": "PY-SEC-002",
@@ -211,7 +213,8 @@
         "end_line": 42,
         "end_column": 73
       },
-      "remediation": "Review the local rule documentation for remediation guidance."
+      "remediation": "Review the local rule documentation for remediation guidance.",
+      "evidence": "syntax"
     },
     {
       "rule_id": "PY-MAINT-004",
@@ -224,7 +227,8 @@
         "line": 45,
         "column": 1
       },
-      "remediation": "Review the local rule documentation for remediation guidance."
+      "remediation": "Review the local rule documentation for remediation guidance.",
+      "evidence": "syntax"
     },
     {
       "rule_id": "PY-COR-006",
@@ -239,7 +243,8 @@
         "end_line": 7,
         "end_column": 24
       },
-      "remediation": "Review the local rule documentation for remediation guidance."
+      "remediation": "Review the local rule documentation for remediation guidance.",
+      "evidence": "syntax"
     },
     {
       "rule_id": "PY-SEC-005",
@@ -254,7 +259,8 @@
         "end_line": 11,
         "end_column": 68
       },
-      "remediation": "Review the local rule documentation for remediation guidance."
+      "remediation": "Review the local rule documentation for remediation guidance.",
+      "evidence": "syntax"
     }
   ],
   "suppressed_findings": [
@@ -272,6 +278,7 @@
         "end_column": 21
       },
       "remediation": "Review the local rule documentation for remediation guidance.",
+      "evidence": "syntax",
       "suppression_reason": "[redacted]"
     }
   ],

@@ -2,6 +2,41 @@
 
 All notable changes are documented in this file. Versions follow semantic versioning for the analyzer CLI and independent semantic versions for report and ruleset contracts.
 
+## Unreleased (4.0.0)
+
+Major release candidate, ADR 006 step 4.0. Report schema 1.14.0 -> 1.15.0
+(additive), ruleset 2.27.0 -> 3.0.0, TypeScript adapter 1.0.0 -> 1.1.0.
+Scoring policy, baseline schema, exit codes and CLI flags are unchanged.
+
+### Changed
+
+- **Every finding carries `evidence`** (`syntax`, `lexical` or `dataflow`;
+  plugin rules report `unspecified`), in JSON, SARIF result properties and
+  SARIF rule descriptors. Built-in rules that match blanked text instead of a
+  parse tree no longer report `confidence: high`; they report `medium`.
+  Python rules, the `[deep]` complexity and duplication rules and the
+  invalid-manifest rules are `syntax`. Suppressed findings carry the same
+  label.
+- **Test-idiom findings are graded `note` in test files**: duplication,
+  dynamic SQL, ignored standard-library errors and blocking calls in async
+  code, on the paths `test_paths.is_test_path` recognises. A severity set in
+  `.code-quality.toml` still wins. Findings are kept, not dropped.
+- **Dynamic SQL (`*-COR-002`, regex languages) ignores SQL built only from
+  constants**: file-local constant propagation over `+` chains and format
+  arguments, plus every Go `const` initializer. Calls, indexing and mutable
+  variables are still reported.
+- **`TS-PKG-001`** treats a `package.json` with a `pnpm-workspace.yaml`
+  beside it as a workspace root, and no longer reads import-like text inside
+  string literals as an import.
+
+### Performance
+
+- `[deep]` providers find functions with a native tree-sitter query; the Go
+  lexer is regex-driven (identical output, about 4.5x faster); signal text
+  matching runs a substring pre-filter before its regex. A 1,617-file Go
+  service scans in 8.0 s instead of 13.4 s with identical complexity and
+  duplication results.
+
 ## 3.5.0 - 2026-11-17
 
 Minor release: rule help on every surface (`--explain` / `--list-rules` on

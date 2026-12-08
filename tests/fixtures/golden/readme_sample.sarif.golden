@@ -50,6 +50,7 @@
           "properties": {
             "category": "correctness",
             "confidence": "high",
+            "evidence": "syntax",
             "remediation": "Use a context manager or guarantee cleanup with try/finally."
           },
           "ruleId": "PY-COR-006",
@@ -81,6 +82,7 @@
           "properties": {
             "category": "security",
             "confidence": "high",
+            "evidence": "syntax",
             "remediation": "Keep certificate verification on; pin a CA bundle (verify=<path>) or use a trust store for private CAs."
           },
           "ruleId": "PY-SEC-004",
@@ -112,6 +114,7 @@
           "properties": {
             "category": "correctness",
             "confidence": "high",
+            "evidence": "syntax",
             "remediation": "Catch the narrow exception types the operation can recover from."
           },
           "ruleId": "PY-COR-002",
@@ -140,6 +143,7 @@
                 "category": "correctness",
                 "confidence": "high",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python"
               },
               "shortDescription": {
@@ -164,6 +168,7 @@
                 "category": "correctness",
                 "confidence": "high",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python"
               },
               "shortDescription": {
@@ -188,6 +193,7 @@
                 "category": "security",
                 "confidence": "high",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python",
                 "security-severity": "7.4",
                 "tags": [

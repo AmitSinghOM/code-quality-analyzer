@@ -26,7 +26,9 @@ from .protocols import (
     SourceFile,
 )
 from .registry import PluginRegistry
+from .rule_metadata import TEST_PATH_DOWNGRADED_NAMES, rule_metadata, stamp_evidence
 from .suppression_ledger import SuppressionLedger, open_ledger
+from .test_paths import is_test_path
 
 # How many unparseable files are named in scan health / verbose output.
 # Bounded so a corrupt tree cannot bloat the report; the count is exact.
@@ -176,8 +178,11 @@ class CodeScanner:
             policy = self.configuration.policy_for(finding.rule_id)
             if not policy.enabled:
                 continue
+            finding = _apply_rule_evidence(finding)
             if policy.severity is not None:
                 finding = replace(finding, severity=policy.severity)
+            else:
+                finding = _downgrade_in_tests(finding)
             if lines is not None and finding.location.context is None:
                 context = _line_context(lines, finding.location.line)
                 if context is not None:
@@ -374,6 +379,27 @@ class CodeScanner:
                 for result in self.project_results.values()
             )
         )
+
+
+def _apply_rule_evidence(finding: Finding) -> Finding:
+    """Stamp a built-in rule's evidence kind and cap lexical confidence."""
+    return stamp_evidence(finding)
+
+
+def _downgrade_in_tests(finding: Finding) -> Finding:
+    """Grade test-idiom families ``note`` on conventional test paths."""
+    if finding.severity != "warning":
+        return finding
+    try:
+        name = rule_metadata(finding.rule_id).name
+    except ValueError:
+        return finding
+    if name not in TEST_PATH_DOWNGRADED_NAMES:
+        return finding
+    path = finding.location.identity_path or finding.location.path
+    if not is_test_path(path):
+        return finding
+    return replace(finding, severity="note")
 
 
 def _line_context(lines: list[str], line: int) -> str | None:

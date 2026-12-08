@@ -47,6 +47,7 @@
           "properties": {
             "category": "correctness",
             "confidence": "high",
+            "evidence": "syntax",
             "remediation": "Review the local rule documentation for remediation guidance."
           },
           "ruleId": "PY-COR-006",
@@ -75,6 +76,7 @@
           "properties": {
             "category": "security",
             "confidence": "high",
+            "evidence": "syntax",
             "remediation": "Review the local rule documentation for remediation guidance."
           },
           "ruleId": "PY-SEC-004",
@@ -103,6 +105,7 @@
           "properties": {
             "category": "correctness",
             "confidence": "high",
+            "evidence": "syntax",
             "remediation": "Review the local rule documentation for remediation guidance."
           },
           "ruleId": "PY-COR-002",
@@ -131,6 +134,7 @@
                 "category": "correctness",
                 "confidence": "high",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python"
               },
               "shortDescription": {
@@ -155,6 +159,7 @@
                 "category": "correctness",
                 "confidence": "high",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python"
               },
               "shortDescription": {
@@ -179,6 +184,7 @@
                 "category": "security",
                 "confidence": "high",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python",
                 "security-severity": "7.4",
                 "tags": [

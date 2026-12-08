@@ -47,6 +47,7 @@
           "properties": {
             "category": "correctness",
             "confidence": "high",
+            "evidence": "syntax",
             "remediation": "Review the local rule documentation for remediation guidance."
           },
           "ruleId": "PY-COR-001",
@@ -75,6 +76,7 @@
           "properties": {
             "category": "security",
             "confidence": "high",
+            "evidence": "syntax",
             "remediation": "Review the local rule documentation for remediation guidance."
           },
           "ruleId": "PY-SEC-003",
@@ -103,6 +105,7 @@
           "properties": {
             "category": "security",
             "confidence": "medium",
+            "evidence": "syntax",
             "remediation": "Review the local rule documentation for remediation guidance."
           },
           "ruleId": "PY-SEC-002",
@@ -129,6 +132,7 @@
           "properties": {
             "category": "maintainability",
             "confidence": "high",
+            "evidence": "syntax",
             "remediation": "Review the local rule documentation for remediation guidance."
           },
           "ruleId": "PY-MAINT-004",
@@ -157,6 +161,7 @@
           "properties": {
             "category": "correctness",
             "confidence": "high",
+            "evidence": "syntax",
             "remediation": "Review the local rule documentation for remediation guidance."
           },
           "ruleId": "PY-COR-006",
@@ -185,6 +190,7 @@
           "properties": {
             "category": "security",
             "confidence": "medium",
+            "evidence": "syntax",
             "remediation": "Review the local rule documentation for remediation guidance."
           },
           "ruleId": "PY-SEC-005",
@@ -213,6 +219,7 @@
           "properties": {
             "category": "correctness",
             "confidence": "high",
+            "evidence": "syntax",
             "remediation": "Review the local rule documentation for remediation guidance."
           },
           "ruleId": "PY-COR-002",
@@ -247,6 +254,7 @@
                 "category": "correctness",
                 "confidence": "high",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python"
               },
               "shortDescription": {
@@ -271,6 +279,7 @@
                 "category": "correctness",
                 "confidence": "high",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python"
               },
               "shortDescription": {
@@ -295,6 +304,7 @@
                 "category": "correctness",
                 "confidence": "high",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python"
               },
               "shortDescription": {
@@ -319,6 +329,7 @@
                 "category": "maintainability",
                 "confidence": "high",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python"
               },
               "shortDescription": {
@@ -343,6 +354,7 @@
                 "category": "security",
                 "confidence": "medium",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python",
                 "security-severity": "8.8",
                 "tags": [
@@ -372,6 +384,7 @@
                 "category": "security",
                 "confidence": "high",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python",
                 "security-severity": "8.8",
                 "tags": [
@@ -401,6 +414,7 @@
                 "category": "security",
                 "confidence": "medium",
                 "defaultSeverity": "warning",
+                "evidence": "syntax",
                 "language": "python",
                 "security-severity": "5.9",
                 "tags": [

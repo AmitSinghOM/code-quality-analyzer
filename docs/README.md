@@ -36,6 +36,7 @@ pages hold the contracts it points at.
 - [adr/003-scoring-policy-2-1-locking-hardening-labuladong.md](adr/003-scoring-policy-2-1-locking-hardening-labuladong.md) — scoring policy 2.1.0: locking, concurrency, hardening, scheduling.
 - [adr/004-positioning-and-longevity.md](adr/004-positioning-and-longevity.md) — positioning and longevity structure for the model era.
 - [adr/005-path-scoped-rule-policy.md](adr/005-path-scoped-rule-policy.md) — path-scoped rule policy and the baseline unmatched count (E8/E6 design, target 3.6.0).
+- [adr/006-v4-analysis-engine.md](adr/006-v4-analysis-engine.md) — the v4 analysis engine: evidence labels, tree-sitter for every language, data flow inside one function, agent-facing output (draft).
 
 ## Reviews and history
 

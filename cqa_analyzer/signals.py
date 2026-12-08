@@ -63,11 +63,27 @@ class FileSignals:
     def has_identifier(self, name: str) -> bool:
         return name.lower() in self.identifiers
 
+    _joined_identifiers: tuple[int, str] | None = field(default=None, repr=False, compare=False)
+
     def identifier_contains(self, fragment: str) -> bool:
         frag = fragment.lower()
-        return any(frag in ident for ident in self.identifiers)
+        if "\x00" in frag:
+            return any(frag in ident for ident in self.identifiers)
+        # One C-level substring search over NUL-joined identifiers instead of
+        # a Python loop over every identifier; a NUL-free fragment matches the
+        # joined text exactly when it is inside one identifier.
+        cached = self._joined_identifiers
+        if cached is None or cached[0] != len(self.identifiers):
+            cached = (len(self.identifiers), "\x00".join(self.identifiers))
+            self._joined_identifiers = cached
+        return frag in cached[1]
 
     def has_text(self, fragment: str) -> bool:
+        # Literal pre-filter (as Semgrep does before matching): most anchors
+        # are absent from most files, and ``in`` is far cheaper than a
+        # boundary-checking regex. ``code_text`` is already lower-cased.
+        if fragment.lower() not in self.code_text:
+            return False
         return _text_pattern(fragment).search(self.code_text) is not None
 
     def has_import(self, fragment: str) -> bool:

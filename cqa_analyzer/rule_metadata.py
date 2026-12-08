@@ -31,6 +31,12 @@ class RuleMetadata:
     security_severity: str | None = None
     """SARIF ``security-severity`` (CVSS-like ``"0.0"``..``"10.0"``) for
     security-anchored rules; ``None`` for quality rules."""
+    evidence: str = "lexical"
+    """How the detector sees the code: ``"syntax"`` (a real parse tree --
+    Python ``ast``, tree-sitter under ``[deep]``, or a structured manifest
+    parse), ``"lexical"`` (patterns over comment- and string-blanked text) or
+    ``"dataflow"`` (reserved for value tracking). Lexical rules are capped at
+    ``medium`` confidence (ADR 006)."""
 
 
 def _rule(
@@ -1040,7 +1046,11 @@ _UNDECLARED_DEP_NOT_WHEN = (
     "a name declared in the nearest governing manifest or any manifest up the "
     "ancestor chain (nested-manifest discovery: manifests.py).",
     "The chain contains a workspace-style manifest or an unreadable manifest: drift "
-    "is skipped for that chain and an invalid-manifest finding is raised instead.",
+    "is skipped for that chain and an invalid-manifest finding is raised instead. "
+    "For TS/JS a workspace root is a package.json with a workspaces key or one with "
+    "a pnpm-workspace.yaml beside it.",
+    "The import-like text is inside a string literal or comment: TS/JS only reads "
+    "a specifier when the from/import/require keyword itself is code.",
     "Reported at medium confidence: transitive dependencies provided through starter "
     "bundles or split vendor namespaces can appear undeclared; confirm before acting.",
 )
@@ -1059,6 +1069,30 @@ _DENSITY_NOT_WHEN = (
     "never reported (languages/_parity.py: non_null_density_findings).",
     "Occurrences appear inside string literals or comments: both are blanked before " "counting.",
     _TEST_PATH_DOWNGRADE,
+)
+
+# Rule families whose warnings are graded ``note`` on conventional test paths
+# by the scanner (scanner._add_findings), unless the project configures the
+# rule's severity itself. Measured 2026-12-08: about half of the duplication,
+# discarded-error and SQL findings in mf-rail were in ``_test.go`` files, where
+# copied setup code, ignored fixture errors and literal SQL are normal.
+TEST_PATH_DOWNGRADED_NAMES = frozenset(
+    {
+        "duplicate-function-implementation",
+        "dynamic-sql-statement",
+        "ignored-standard-library-error",
+        "synchronous-io-in-async-function",
+        "blocking-call-in-async-code",
+        "blocking-call-in-async-function",
+        "blocking-call-in-suspend-function",
+        "blocking-wait-in-async-method",
+    }
+)
+_TEST_PATH_POLICY = (
+    "The finding is in a file on a conventional test path (tests/, __tests__/, "
+    "spec/, *_test.go, *.spec.ts, *Test.kt, test_*.py): a warning is graded "
+    "note, not dropped, unless .code-quality.toml sets the rule's severity "
+    "(test_paths.is_test_path; applied in scanner._add_findings)."
 )
 
 _NOT_WHEN: dict[str, tuple[str, ...]] = {
@@ -1398,16 +1432,62 @@ _SECURITY_ANCHORS: dict[str, tuple[tuple[str, ...], str]] = {
 }
 
 
+EVIDENCE_KINDS = ("lexical", "syntax", "dataflow")
+
+# Rules served by the tree-sitter ``[deep]`` providers (cqa_analyzer/deep).
+_DEEP_SYNTAX_SUFFIXES = ("-DUP-001", "-MAINT-001", "-MAINT-002")
+
+
+def _evidence_for(rule: RuleMetadata) -> str:
+    """Classify a built-in rule by what its detector actually reads."""
+    if rule.language == "python":
+        return "syntax"  # stdlib ``ast`` for code, tomllib for pyproject
+    if rule.rule_id.endswith(_DEEP_SYNTAX_SUFFIXES):
+        return "syntax"
+    if rule.name.startswith("invalid-"):
+        return "syntax"  # the manifest is parsed as JSON/TOML/XML
+    return "lexical"
+
+
+def cap_confidence(confidence: str, evidence: str) -> str:
+    """Lexical evidence cannot support ``high`` confidence (ADR 006)."""
+    if evidence == "lexical" and confidence == "high":
+        return "medium"
+    return confidence
+
+
+def stamp_evidence(finding):
+    """Return ``finding`` with its rule's evidence kind and capped confidence.
+
+    Built-in rules only; a plugin rule's finding is returned unchanged. Used
+    by the scanner for reported findings and by the suppression ledger, so a
+    suppressed finding carries the same label it would have if reported.
+    """
+    metadata = _CATALOG.get(finding.rule_id)
+    if metadata is None:
+        return finding
+    confidence = cap_confidence(finding.confidence, metadata.evidence)
+    if finding.evidence == metadata.evidence and confidence == finding.confidence:
+        return finding
+    return replace(finding, evidence=metadata.evidence, confidence=confidence)
+
+
 def _attach_not_when(rules: tuple[RuleMetadata, ...]) -> tuple[RuleMetadata, ...]:
     attached = []
     for rule in rules:
         cwe, security_severity = _SECURITY_ANCHORS.get(rule.rule_id, ((), None))
+        evidence = _evidence_for(rule)
+        not_when = _NOT_WHEN.get(rule.rule_id, ())
+        if rule.name in TEST_PATH_DOWNGRADED_NAMES and _TEST_PATH_POLICY not in not_when:
+            not_when = (*not_when, _TEST_PATH_POLICY)
         attached.append(
             replace(
                 rule,
-                not_when=_NOT_WHEN.get(rule.rule_id, ()),
+                not_when=not_when,
                 cwe=cwe,
                 security_severity=security_severity,
+                evidence=evidence,
+                confidence=cap_confidence(rule.confidence, evidence),
             )
         )
     return tuple(attached)
