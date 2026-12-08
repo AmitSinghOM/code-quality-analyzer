@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
@@ -31,6 +32,12 @@ class RuleMetadata:
     security_severity: str | None = None
     """SARIF ``security-severity`` (CVSS-like ``"0.0"``..``"10.0"``) for
     security-anchored rules; ``None`` for quality rules."""
+    evidence: str = "lexical"
+    """How the detector sees the code: ``"syntax"`` (a real parse tree --
+    Python ``ast``, tree-sitter under ``[deep]``, or a structured manifest
+    parse), ``"lexical"`` (patterns over comment- and string-blanked text) or
+    ``"dataflow"`` (reserved for value tracking). Lexical rules are capped at
+    ``medium`` confidence (ADR 006)."""
 
 
 def _rule(
@@ -982,6 +989,22 @@ _RULES = (
         "Keep verification on; add a private CA with add_root_certificate.",
         language="rust",
     ),
+    # ---- 4.5.0: language-neutral ------------------------------------------------
+    _rule(
+        "SECRET-001",
+        "hard-coded-credential",
+        "Hard-coded credential",
+        "A credential with an issuer-documented format (AWS access key ID, "
+        "GitHub/GitLab/Slack/npm token, Stripe live key, Google/OpenAI/Anthropic "
+        "API key, private key block) appears in a source file. The report names "
+        "the kind only, never the value.",
+        "security",
+        "warning",
+        "Revoke and rotate the credential, then load it from the environment or "
+        "a secret manager.",
+        language="any",
+        confidence="medium",
+    ),
 )
 
 # --- negative conditions ----------------------------------------------------------
@@ -1013,6 +1036,12 @@ _SQL_NOT_WHEN = (
     "placeholders are constant text and are not assembly.",
     "The literal sits inside a comment: comments are blanked before literals are "
     "located, so they are never evidence.",
+    "Regex-language rules only (not PY-COR-007): the spliced value is a call to a "
+    "sanitizer -- a built-in numeric converter such as Go strconv.Itoa, or a name "
+    "listed under [sql] sanitizers in .code-quality.toml.",
+    "Regex-language rules only (not PY-COR-007): in Go, Java and C printf-style "
+    "formatting, the runtime argument is consumed by a numeric verb "
+    "(%d, %f, %t, %x ...), which cannot produce a quote.",
 )
 _EMPTY_CATCH_NOT_WHEN = (
     "The handler body contains at least one statement; only a body with no "
@@ -1040,7 +1069,11 @@ _UNDECLARED_DEP_NOT_WHEN = (
     "a name declared in the nearest governing manifest or any manifest up the "
     "ancestor chain (nested-manifest discovery: manifests.py).",
     "The chain contains a workspace-style manifest or an unreadable manifest: drift "
-    "is skipped for that chain and an invalid-manifest finding is raised instead.",
+    "is skipped for that chain and an invalid-manifest finding is raised instead. "
+    "For TS/JS a workspace root is a package.json with a workspaces key or one with "
+    "a pnpm-workspace.yaml beside it.",
+    "The import-like text is inside a string literal or comment: TS/JS only reads "
+    "a specifier when the from/import/require keyword itself is code.",
     "Reported at medium confidence: transitive dependencies provided through starter "
     "bundles or split vendor namespaces can appear undeclared; confirm before acting.",
 )
@@ -1059,6 +1092,30 @@ _DENSITY_NOT_WHEN = (
     "never reported (languages/_parity.py: non_null_density_findings).",
     "Occurrences appear inside string literals or comments: both are blanked before " "counting.",
     _TEST_PATH_DOWNGRADE,
+)
+
+# Rule families whose warnings are graded ``note`` on conventional test paths
+# by the scanner (scanner._add_findings), unless the project configures the
+# rule's severity itself. Measured 2026-12-08: about half of the duplication,
+# discarded-error and SQL findings in mf-rail were in ``_test.go`` files, where
+# copied setup code, ignored fixture errors and literal SQL are normal.
+TEST_PATH_DOWNGRADED_NAMES = frozenset(
+    {
+        "duplicate-function-implementation",
+        "dynamic-sql-statement",
+        "ignored-standard-library-error",
+        "synchronous-io-in-async-function",
+        "blocking-call-in-async-code",
+        "blocking-call-in-async-function",
+        "blocking-call-in-suspend-function",
+        "blocking-wait-in-async-method",
+    }
+)
+_TEST_PATH_POLICY = (
+    "The finding is in a file on a conventional test path (tests/, __tests__/, "
+    "spec/, *_test.go, *.spec.ts, *Test.kt, test_*.py): a warning is graded "
+    "note, not dropped, unless .code-quality.toml sets the rule's severity "
+    "(test_paths.is_test_path; applied in scanner._add_findings)."
 )
 
 _NOT_WHEN: dict[str, tuple[str, ...]] = {
@@ -1355,6 +1412,15 @@ _NOT_WHEN: dict[str, tuple[str, ...]] = {
         "the argument is a string literal.",
     ),
     "RS-SEC-003": (_SECURITY_TEST_PATH_DOWNGRADE,),
+    "SECRET-001": (
+        "Only issuer formats with a fixed prefix and length are matched; "
+        "generic high-entropy strings are not reported.",
+        "Values containing EXAMPLE, runs of one repeated character, "
+        "1234567890 or XXXXXXXX are treated as placeholders, and a private-key "
+        "header without key material after it is documentation.",
+        "Only files cqa analyzes are read: .env, YAML and other configuration "
+        "files are out of scope.",
+    ),
 }
 
 # CWE anchors and SARIF ``security-severity`` (CVSS-like). The eight dynamic-SQL
@@ -1395,19 +1461,66 @@ _SECURITY_ANCHORS: dict[str, tuple[tuple[str, ...], str]] = {
     "RS-SEC-001": (("CWE-119",), "5.9"),
     "RS-SEC-002": (("CWE-78",), "8.8"),
     "RS-SEC-003": (("CWE-295",), "7.4"),
+    "SECRET-001": (("CWE-798",), "7.5"),
 }
+
+
+EVIDENCE_KINDS = ("lexical", "syntax", "dataflow")
+
+# Rules served by the tree-sitter ``[deep]`` providers (cqa_analyzer/deep).
+_DEEP_SYNTAX_SUFFIXES = ("-DUP-001", "-MAINT-001", "-MAINT-002")
+
+
+def _evidence_for(rule: RuleMetadata) -> str:
+    """Classify a built-in rule by what its detector actually reads."""
+    if rule.language == "python":
+        return "syntax"  # stdlib ``ast`` for code, tomllib for pyproject
+    if rule.rule_id.endswith(_DEEP_SYNTAX_SUFFIXES):
+        return "syntax"
+    if rule.name.startswith("invalid-"):
+        return "syntax"  # the manifest is parsed as JSON/TOML/XML
+    return "lexical"
+
+
+def cap_confidence(confidence: str, evidence: str) -> str:
+    """Lexical evidence cannot support ``high`` confidence (ADR 006)."""
+    if evidence == "lexical" and confidence == "high":
+        return "medium"
+    return confidence
+
+
+def stamp_evidence(finding):
+    """Return ``finding`` with its rule's evidence kind and capped confidence.
+
+    Built-in rules only; a plugin rule's finding is returned unchanged. Used
+    by the scanner for reported findings and by the suppression ledger, so a
+    suppressed finding carries the same label it would have if reported.
+    """
+    metadata = _CATALOG.get(finding.rule_id)
+    if metadata is None:
+        return finding
+    confidence = cap_confidence(finding.confidence, metadata.evidence)
+    if finding.evidence == metadata.evidence and confidence == finding.confidence:
+        return finding
+    return replace(finding, evidence=metadata.evidence, confidence=confidence)
 
 
 def _attach_not_when(rules: tuple[RuleMetadata, ...]) -> tuple[RuleMetadata, ...]:
     attached = []
     for rule in rules:
         cwe, security_severity = _SECURITY_ANCHORS.get(rule.rule_id, ((), None))
+        evidence = _evidence_for(rule)
+        not_when = _NOT_WHEN.get(rule.rule_id, ())
+        if rule.name in TEST_PATH_DOWNGRADED_NAMES and _TEST_PATH_POLICY not in not_when:
+            not_when = (*not_when, _TEST_PATH_POLICY)
         attached.append(
             replace(
                 rule,
-                not_when=_NOT_WHEN.get(rule.rule_id, ()),
+                not_when=not_when,
                 cwe=cwe,
                 security_severity=security_severity,
+                evidence=evidence,
+                confidence=cap_confidence(rule.confidence, evidence),
             )
         )
     return tuple(attached)
@@ -1417,11 +1530,21 @@ _RULES = _attach_not_when(_RULES)
 _CATALOG = MappingProxyType({rule.rule_id: rule for rule in _RULES})
 
 
+# Metadata of the active scan's ``[[custom_rules]]`` (set by the scanner through
+# ``custom_rules.activate``), so reporters resolve them like built-in rules.
+ACTIVE_CUSTOM_RULES: ContextVar[MappingProxyType] = ContextVar(
+    "cqa_custom_rules", default=MappingProxyType({})
+)
+
+
 def rule_metadata(rule_id: str) -> RuleMetadata:
     """Return metadata for a built-in rule or fail closed."""
     try:
         return _CATALOG[rule_id]
     except KeyError as error:
+        custom = ACTIVE_CUSTOM_RULES.get().get(rule_id)
+        if custom is not None:
+            return custom
         raise ValueError(f"Missing built-in rule metadata for {rule_id}") from error
 
 
@@ -1540,6 +1663,7 @@ _RULE_ANCHORS = MappingProxyType(
         "TS-SEC-002": "ts-sec-002-shell-command-assembled-at-runtime",
         "TS-SEC-003": "ts-sec-003-runtime-value-written-as-html",
         "TS-SEC-004": "ts-sec-004-tls-certificate-verification-disabled",
+        "SECRET-001": "secret-001-hard-coded-credential",
     }
 )
 
@@ -1554,5 +1678,7 @@ def help_url(rule_id: str, version: str) -> str:
     try:
         anchor = _RULE_ANCHORS[rule_id]
     except KeyError as error:
+        if rule_id in ACTIVE_CUSTOM_RULES.get():
+            return f"{RULES_DOCUMENT_URL.format(version=version)}#custom-rules"
         raise ValueError(f"Missing built-in rule documentation anchor for {rule_id}") from error
     return f"{RULES_DOCUMENT_URL.format(version=version)}#{anchor}"

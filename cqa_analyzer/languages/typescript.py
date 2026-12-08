@@ -49,7 +49,7 @@ from ._security import (
 from ._shared import RegexRulePackBase, empty_catch_finding, line_column
 from ._sql import TYPESCRIPT_SQL, dynamic_sql_findings
 
-TS_ADAPTER_VERSION = "1.0.0"
+TS_ADAPTER_VERSION = "1.1.0"
 TS_CACHE_CODEC_VERSION = "1.0.0"
 TS_RULE_PACK_ID = "typescript-core"
 _MAX_CACHED_TS_STRING = 4 * 1024 * 1024
@@ -406,14 +406,34 @@ def _strip_ts_comments_and_strings(
     return "".join(output), complete
 
 
-def _ts_imports(metadata_text: str) -> tuple[str, ...]:
+_IMPORT_KEYWORD = re.compile(r"\b(?:from|import|require)\b")
+
+
+def _ts_imports(metadata_text: str, code_text: str | None = None) -> tuple[str, ...]:
+    """Collect module specifiers from import/require statements.
+
+    ``metadata_text`` keeps string contents so the specifier can be read;
+    ``code_text`` (same length, strings blanked) proves the ``from`` /
+    ``import`` / ``require`` keyword itself is code. Without that check, an
+    error message such as ``"never import loadable from 'jotai/utils'"``
+    read as an import (mf-prism-ui, 2026-12-08).
+    """
     specifiers: set[str] = set()
+    check = code_text is not None and len(code_text) == len(metadata_text)
     for pattern in (_FROM_IMPORT, _SIDE_EFFECT_IMPORT, _CALL_IMPORT):
         for match in pattern.finditer(metadata_text):
+            if check and not _keyword_is_code(metadata_text, code_text, match):
+                continue
             specifiers.add(match.group(1))
             if len(specifiers) >= _MAX_TS_IMPORTS:
                 break
     return tuple(sorted(specifiers)[:_MAX_TS_IMPORTS])
+
+
+def _keyword_is_code(metadata_text: str, code_text: str, match: re.Match) -> bool:
+    """The match's import keyword survives string blanking, so it is code."""
+    keyword = _IMPORT_KEYWORD.search(metadata_text, match.start(), match.end())
+    return keyword is not None and code_text[keyword.start() : keyword.end()] == keyword.group(0)
 
 
 def _ts_identifiers(code_text: str) -> tuple[str, ...]:
@@ -472,7 +492,7 @@ class TypeScriptLanguageAdapter:
             blank_strings=False,
         )
         facts = TsFacts(
-            imports=_ts_imports(metadata_text),
+            imports=_ts_imports(metadata_text, code_text),
             identifiers=_ts_identifiers(code_text),
             code_text=code_text,
         )
@@ -931,7 +951,8 @@ class TsPackageProvider:
     is associated with its nearest enclosing manifest; declared
     dependencies are the union of that manifest and its ancestors,
     because Node module resolution walks up the directory tree. Files
-    under a manifest chain that declares ``workspaces`` — or contains an
+    under a manifest chain that declares ``workspaces`` (or sits beside a
+    ``pnpm-workspace.yaml``) — or contains an
     unreadable manifest — skip drift analysis rather than guess.
     """
 
@@ -1051,7 +1072,12 @@ def _load_manifest(root, directory: str) -> dict:
     if isinstance(manifest.get("name"), str):
         info["name"] = manifest["name"]
     info["declared"] = _declared_dependencies(manifest)
-    info["workspaces"] = "workspaces" in manifest
+    # npm/Yarn declare members in package.json; pnpm in pnpm-workspace.yaml
+    # beside it. Either way the root manifest is not where members declare
+    # their dependencies.
+    info["workspaces"] = "workspaces" in manifest or (
+        root / directory / "pnpm-workspace.yaml"
+    ).is_file()
     return info
 
 

@@ -235,6 +235,7 @@ def test_catalog_covers_every_current_builtin_rule():
         "RS-SEC-001",
         "RS-SEC-002",
         "RS-SEC-003",
+        "SECRET-001",
         "TS-COR-001",
         "TS-COR-002",
         "TS-COR-003",

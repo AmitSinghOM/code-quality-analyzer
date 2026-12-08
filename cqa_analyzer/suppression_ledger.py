@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from collections.abc import Iterable
 
 from .findings import Finding
+from .rule_metadata import stamp_evidence
 
 
 @dataclass
@@ -40,7 +41,7 @@ class SuppressionLedger:
     entries: list[SuppressedFinding] = field(default_factory=list)
 
     def record(self, finding: Finding, reason: str) -> None:
-        self.entries.append(SuppressedFinding(finding, reason))
+        self.entries.append(SuppressedFinding(stamp_evidence(finding), reason))
 
     def by_rule(self) -> dict[str, int]:
         counts: dict[str, int] = {}

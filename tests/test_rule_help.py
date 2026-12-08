@@ -29,7 +29,7 @@ from cqa_analyzer.rule_metadata import (
 )
 
 RULES_MD = Path(__file__).parents[1] / "docs" / "RULES.md"
-RULE_ID = re.compile(r"\b[A-Z]+-[A-Z]+-\d{3}\b")
+RULE_ID = re.compile(r"\b[A-Z]+(?:-[A-Z]+)?-\d{3}\b")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 # github-slugger: keep letters, marks, numbers, connector punctuation (``_``),
 # hyphen and space; drop everything else; then space -> hyphen.

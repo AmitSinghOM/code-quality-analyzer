@@ -942,6 +942,7 @@ did not move — findings are reported, never scored.
 | TS-SEC-002 | `child_process` `exec`/`execSync` with template/concat command; `spawn`/`execFile` with `shell: true`. Binding resolved from the import, so `RegExp.exec` is never confused with it | 78 | 8.8 | warning |
 | TS-SEC-003 | `innerHTML`/`outerHTML` `=`/`+=`, `insertAdjacentHTML`, `document.write`, `dangerouslySetInnerHTML={{__html: x}}` with non-literal `x`; a leading `DOMPurify.sanitize(`/`sanitizeHtml(`/`*.sanitize(` is silent | 79 | 6.1 | note |
 | TS-SEC-004 | `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED = "0"` | 295 | 7.4 | note |
+| SECRET-001 | AWS/GitHub/GitLab/Slack/npm tokens, Stripe live keys, Google/OpenAI/Anthropic API keys, private key blocks (any language) | 798 | 7.5 | warning |
 | C-SEC-001 | calls to `gets`, `strcpy`, `strcat`, `stpcpy`, `sprintf`, `vsprintf`, `wcscpy`, `wcscat`; declarations, `#define`s, member calls and `my_strcpy` are not | 120, 676 | 7.5 | warning |
 | C-SEC-002 | `system(x)` / `popen(x, …)` with non-literal `x` | 78 | 8.8 | warning |
 | C-SEC-003 | `printf`-family / `syslog` whose format is a non-literal **and** the last argument (`-Wformat-security`); ALL_CAPS macros are treated as literals | 134 | 7.5 | warning |
@@ -1364,4 +1365,83 @@ reqwest danger_accept_invalid_certs(true) / danger_accept_invalid_hostnames(true
 * The file is on a conventional test path (tests/, __tests__/, spec/, *_test.go, *.spec.ts, *Test.kt, test_*.py): the finding is downgraded to informational, not dropped — disabled TLS verification and trust-all fixtures are the norm in tests (languages/_parity.py: downgrade_in_tests).
 
 **Remediation:** Keep verification on; add a private CA with add_root_certificate.
+
+### SECRET-001: Hard-coded credential
+
+`hard-coded-credential` · CWE-798 · security-severity 7.5 · confidence medium · test path: warning · added in 4.5.0
+
+A credential with an issuer-documented format appears in a source file of any
+analyzed language. It reads the raw file text, because credentials live inside
+the string literals the lexical rules blank. The message names the kind only;
+the value never reaches a report, a baseline or an anonymized payload (the
+baseline identity is a hash of the value).
+
+**Fires on:** AWS access key IDs (`AKIA…`/`ASIA…`), GitHub tokens (`ghp_`,
+`gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), GitLab `glpat-`, Slack `xox?-`,
+Stripe `sk_live_`/`rk_live_`, Google `AIza…`, OpenAI and Anthropic API keys,
+npm `npm_` tokens, `-----BEGIN … PRIVATE KEY-----` blocks.
+
+**Not reported when:**
+
+* Only issuer formats with a fixed prefix and length are matched; generic high-entropy strings are not reported.
+* Values containing EXAMPLE, runs of one repeated character, 1234567890 or XXXXXXXX are treated as placeholders, and a private-key header without key material after it is documentation.
+* Only files cqa analyzes are read: .env, YAML and other configuration files are out of scope.
+
+**Remediation:** Revoke and rotate the credential, then load it from the environment or a secret manager.
+
+# Custom rules
+
+Added in 4.5.0, after Semgrep/Opengrep and ast-grep rules. A project adds its
+own lexical rules to `.code-quality.toml`; they run in the same pass as the
+built-in rules, take part in baselines, changed-line gates, suppressions and
+`[rules."ID"]` policy, and appear in SARIF with their own rule descriptor.
+
+```toml
+[[custom_rules]]
+id = "ACME-LOG-001"                    # must look like ABC-XYZ-001, not a built-in ID
+languages = ["go"]                     # or "any" (default)
+message = "Use the structured logger, not fmt.Println."
+pattern = '\bfmt\.Print(?:ln|f)?\('    # Python regular expression, multiline
+pattern_not = ['Printf\("%v']          # drop a match when its source line matches
+contains = ["fmt.Print"]               # literal pre-filter: skip files without it
+paths = ["internal/**"]                # optional include globs
+exclude = ["**/*_test.go"]             # optional exclude globs
+severity = "warning"                   # note | warning | error
+category = "maintainability"           # correctness | security | maintainability | performance | style
+fix = "logger.Info(...)"               # appended to the message as a suggested fix
+target = "code"                        # "code": comments and string contents blanked; "source": raw text
+```
+
+Every custom finding has evidence `lexical` and confidence `medium`.
+
+## Testing rules: `ruleid:` / `ok:`
+
+Annotate fixture files the Semgrep way and run
+`code-quality-analyzer FIXTURES --test-rules`. A comment `ruleid: ID` expects
+a finding of `ID` on the next line (or on its own line when it follows code);
+`ok: ID` expects none; `todoruleid:` marks a known miss and is skipped. The
+command works for built-in rules too and exits 0 only when every annotation
+holds.
+
+```go
+// ruleid: ACME-LOG-001
+fmt.Println("x")
+fmt.Printf("%v", id) // ok: ACME-LOG-001
+```
+
+## SQL sanitizers
+
+`*-COR-002` (all regex languages) treats a call to a declared sanitizer as a
+constant operand, so a value passed through the project's own quoting helper
+does not make the statement dynamic:
+
+```toml
+[sql]
+sanitizers = ["emit.Lit", "dateLit"]   # full dotted name or last segment
+```
+
+Go `strconv.Itoa`/`FormatInt`/`FormatUint`/`FormatFloat`/`FormatBool` and Java
+`Integer.toString`/`Long.toString` are built in, and in Go, Java and C
+printf-style formatting an argument consumed by a numeric verb (`%d`, `%f`,
+`%t`, `%x`, …) is never reported.
 

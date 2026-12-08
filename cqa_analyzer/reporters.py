@@ -155,6 +155,7 @@ def _rule_descriptor(metadata: RuleMetadata, version: str = __version__) -> dict
     properties: dict[str, object] = {
         "category": metadata.category,
         "confidence": metadata.confidence,
+        "evidence": metadata.evidence,
         "defaultSeverity": metadata.default_severity,
         "language": metadata.language,
     }
@@ -231,6 +232,7 @@ def _result(finding: Mapping[str, object], indexes: dict[str, int]) -> dict:
         "properties": {
             "category": _finding_string(finding, "category"),
             "confidence": _finding_string(finding, "confidence"),
+            "evidence": finding.get("evidence", "unspecified"),
             "remediation": _finding_string(finding, "remediation"),
         },
         "ruleId": rule_id,

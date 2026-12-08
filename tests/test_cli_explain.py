@@ -23,7 +23,7 @@ from cqa_analyzer.rule_metadata import builtin_rule_ids, rule_metadata
 ROOT = Path(__file__).resolve().parents[1]
 RULES_URL = f"https://github.com/AmitSinghOM/code-quality-analyzer/blob/v{__version__}/docs/RULES.md"
 LIST_LINE = re.compile(
-    r"^(?P<id>[A-Z]+-[A-Z]+-\d{3}) +(?P<severity>warning|error) +(?P<title>\S.*)$"
+    r"^(?P<id>[A-Z]+(?:-[A-Z]+)?-\d{3}) +(?P<severity>warning|error) +(?P<title>\S.*)$"
 )
 
 
@@ -104,7 +104,7 @@ def test_list_rules_prints_one_line_per_catalog_rule_in_lexical_order():
     assert result.exit_code == 0, result.output
     assert result.stderr == ""
     lines = result.stdout.splitlines()
-    assert len(lines) == len(builtin_rule_ids()) == 95
+    assert len(lines) == len(builtin_rule_ids()) == 96
     ids = []
     for line in lines:
         match = LIST_LINE.match(line)
@@ -128,7 +128,9 @@ def test_list_rules_language_filter_keeps_only_that_language():
 def test_language_codes_come_from_the_adapter_registry():
     registry_ids = tuple(create_default_registry().capabilities()["languages"])
     assert language_codes() == registry_ids
-    assert set(registry_ids) >= {rule_metadata(rid).language for rid in builtin_rule_ids()}
+    # "any": language-neutral rules (SECRET-001) run for every adapter.
+    languages = {rule_metadata(rid).language for rid in builtin_rule_ids()}
+    assert set(registry_ids) | {"any"} >= languages
 
 
 def test_list_rules_unknown_language_exits_2_and_names_the_codes():

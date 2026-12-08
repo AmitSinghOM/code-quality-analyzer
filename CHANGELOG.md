@@ -2,6 +2,68 @@
 
 All notable changes are documented in this file. Versions follow semantic versioning for the analyzer CLI and independent semantic versions for report and ruleset contracts.
 
+## 4.5.0 - 2026-12-08
+
+Major release (ADR 006). It ships the 4.0 analysis-engine work and the 4.5
+features taken from comparing cqa with Semgrep/Opengrep, ast-grep, CodeQL,
+SonarQube, Snyk Code and Checkmarx One. 4.0.0 was never published.
+
+Report schema 1.14.0 -> 1.15.0 (additive), ruleset 2.27.0 -> 3.1.0,
+TypeScript adapter 1.0.0 -> 1.1.0. Scoring policy, baseline schema and exit
+codes are unchanged. Configuration fingerprints change only for projects that
+set the new `[sql]` or `[[custom_rules]]` keys.
+
+### Added (4.5)
+
+- **Custom rules** in `.code-quality.toml` (`[[custom_rules]]`): a regular
+  expression over comment- and string-blanked code (or raw `source`), with
+  `pattern_not`, `languages`, `paths`/`exclude` globs, a literal `contains`
+  pre-filter, severity, category and a `fix` hint. They take part in
+  baselines, changed-line gates, suppressions, `[rules."ID"]` policy and
+  SARIF like built-in rules.
+- **`--test-rules`**: checks Semgrep-style `ruleid: ID` / `ok: ID`
+  annotations in a fixture tree against the findings, for custom and
+  built-in rules. Exit 0 when every annotation holds.
+- **`SECRET-001` hard-coded credential** (any language, CWE-798): AWS,
+  GitHub, GitLab, Slack, npm, Stripe live, Google, OpenAI and Anthropic key
+  formats and private key blocks. Reports the kind only; the value never
+  reaches a report or a baseline. Default severity `warning`, like every
+  security rule.
+- **SQL sanitizers**: `[sql] sanitizers = ["emit.Lit"]` makes a call to the
+  project's own quoting helper a constant operand for `*-COR-002`. Go
+  `strconv.Itoa`/`Format*` and Java `Integer.toString`/`Long.toString` are
+  built in, and an argument consumed by a numeric printf verb (`%d`, `%f`,
+  `%t`, `%x`, ...) in Go, Java and C is no longer reported.
+
+### Changed (4.0)
+
+- **Every finding carries `evidence`** (`syntax`, `lexical` or `dataflow`;
+  plugin rules report `unspecified`), in JSON, SARIF result properties and
+  SARIF rule descriptors. Built-in rules that match blanked text instead of a
+  parse tree no longer report `confidence: high`; they report `medium`.
+  Python rules, the `[deep]` complexity and duplication rules and the
+  invalid-manifest rules are `syntax`. Suppressed findings carry the same
+  label.
+- **Test-idiom findings are graded `note` in test files**: duplication,
+  dynamic SQL, ignored standard-library errors and blocking calls in async
+  code, on the paths `test_paths.is_test_path` recognises. A severity set in
+  `.code-quality.toml` still wins. Findings are kept, not dropped.
+- **Dynamic SQL (`*-COR-002`, regex languages) ignores SQL built only from
+  constants**: file-local constant propagation over `+` chains and format
+  arguments, plus every Go `const` initializer. Calls, indexing and mutable
+  variables are still reported.
+- **`TS-PKG-001`** treats a `package.json` with a `pnpm-workspace.yaml`
+  beside it as a workspace root, and no longer reads import-like text inside
+  string literals as an import.
+
+### Performance
+
+- `[deep]` providers find functions with a native tree-sitter query; the Go
+  lexer is regex-driven (identical output, about 4.5x faster); signal text
+  matching runs a substring pre-filter before its regex. A 1,617-file Go
+  service scans in 8.0 s instead of 13.4 s with identical complexity and
+  duplication results.
+
 ## 3.5.0 - 2026-11-17
 
 Minor release: rule help on every surface (`--explain` / `--list-rules` on

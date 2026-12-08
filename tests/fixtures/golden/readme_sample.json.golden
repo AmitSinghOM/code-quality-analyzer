@@ -1,7 +1,7 @@
 {
-  "schema_version": "1.14.0",
-  "analyzer_version": "3.5.0",
-  "ruleset_version": "2.27.0",
+  "schema_version": "1.15.0",
+  "analyzer_version": "4.5.0",
+  "ruleset_version": "3.1.0",
   "scoring_policy_version": "2.1.0",
   "configuration_fingerprint": "7f2042db6205d44e3ce413ff9080011ffc8edd6904b18c87b1268e1331ccdf62",
   "language_adapters": {
@@ -12,7 +12,7 @@
     "kotlin": "1.0.0",
     "python": "1.0.0",
     "rust": "1.0.0",
-    "typescript": "1.0.0"
+    "typescript": "1.1.0"
   },
   "project": "readme_sample",
   "privacy": {
@@ -190,6 +190,7 @@
         "end_column": 24
       },
       "remediation": "Use a context manager or guarantee cleanup with try/finally.",
+      "evidence": "syntax",
       "fingerprint": "ddde844caf4e6562439d0669302bfa527af8f73fcee76f3e88c6f31626c76d4b"
     },
     {
@@ -206,6 +207,7 @@
         "end_column": 66
       },
       "remediation": "Keep certificate verification on; pin a CA bundle (verify=<path>) or use a trust store for private CAs.",
+      "evidence": "syntax",
       "fingerprint": "cd2de1782e67b4587ad855288fb143bfbea1f9a9c11faefb4b1e050c5a183cea"
     },
     {
@@ -222,6 +224,7 @@
         "end_column": 25
       },
       "remediation": "Catch the narrow exception types the operation can recover from.",
+      "evidence": "syntax",
       "fingerprint": "c47b59e2efe8c6e2367e1ba43b4fd0e803fcc03a34769269a711ebbe2cad69f1"
     }
   ],

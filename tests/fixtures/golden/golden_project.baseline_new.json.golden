@@ -1,7 +1,7 @@
 {
-  "schema_version": "1.14.0",
-  "analyzer_version": "3.5.0",
-  "ruleset_version": "2.27.0",
+  "schema_version": "1.15.0",
+  "analyzer_version": "4.5.0",
+  "ruleset_version": "3.1.0",
   "scoring_policy_version": "2.1.0",
   "configuration_fingerprint": "7f2042db6205d44e3ce413ff9080011ffc8edd6904b18c87b1268e1331ccdf62",
   "language_adapters": {
@@ -12,7 +12,7 @@
     "kotlin": "1.0.0",
     "python": "1.0.0",
     "rust": "1.0.0",
-    "typescript": "1.0.0"
+    "typescript": "1.1.0"
   },
   "project": "golden_project",
   "privacy": {
@@ -198,6 +198,7 @@
         "end_column": 68
       },
       "remediation": "Generate tokens, passwords and nonces with the secrets module (secrets.token_urlsafe, secrets.choice).",
+      "evidence": "syntax",
       "fingerprint": "441010de4c822cd92a8fd82a32315b3fb00eba23943712976f787c295b5f2412"
     }
   ],
@@ -216,6 +217,7 @@
         "end_column": 21
       },
       "remediation": "Catch the narrow exception types the operation can recover from.",
+      "evidence": "syntax",
       "suppression_reason": "archive is best effort"
     }
   ],

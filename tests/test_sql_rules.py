@@ -180,7 +180,7 @@ POSITIVE = {
     "c_cpp": (
         'void f() {\n'
         '  auto a = std::string("SELECT * FROM t WHERE id = ") + id;\n'
-        '  snprintf(buf, sizeof buf, "SELECT * FROM t WHERE id = %d", id);\n'
+        '  snprintf(buf, sizeof buf, "SELECT * FROM t WHERE id = %s", id);\n'
         '  auto c = std::format("SELECT * FROM t WHERE id = {}", id);\n'
         '}\n'
     ),

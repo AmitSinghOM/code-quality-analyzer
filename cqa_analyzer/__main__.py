@@ -245,6 +245,13 @@ def _add_config_options(parser: argparse.ArgumentParser) -> None:
         help="Exit with code 6 unless the effective configuration fingerprint "
         "equals this value (detects a PR that edits the gate's configuration)",
     )
+    group.add_argument(
+        "--test-rules",
+        action="store_true",
+        help="Check 'ruleid: ID' / 'ok: ID' comment annotations in PROJECT_PATH "
+        "against the findings (built-in and [[custom_rules]]); exit 0 when all "
+        "hold, 1 otherwise",
+    )
 
 
 def _add_catalog_options(parser: argparse.ArgumentParser) -> None:
@@ -339,9 +346,10 @@ def main(argv: list[str] | None = None) -> None:
         _run_catalog(parser, options)
     _check_analysis_usage(parser, options)
 
+    runner = _run_rule_tests if options.test_rules else _run_analysis
     try:
         with enforce_offline(options.offline):
-            exit_code = _run_analysis(AnalysisOptions.from_namespace(options))
+            exit_code = runner(AnalysisOptions.from_namespace(options))
     except UsageError as error:
         parser.error(str(error))
     except (OfflineViolationError, CliError) as error:
@@ -386,6 +394,7 @@ class AnalysisOptions:
     config_path: Path | None = None
     no_project_config: bool = False
     expect_config_fingerprint: str | None = None
+    test_rules: bool = False
 
     @classmethod
     def from_namespace(cls, namespace: argparse.Namespace) -> AnalysisOptions:
@@ -417,6 +426,44 @@ class AnalysisResults:
     reported_findings: list[Finding]
     baseline_summary: dict | None
     changed_lines_summary: dict | None
+
+
+def _run_rule_tests(options: AnalysisOptions) -> int:
+    """``--test-rules``: Semgrep-style annotation tests for rule fixtures."""
+    from .custom_rules import check_annotations
+    from .safe_io import read_bounded_text
+
+    root = Path(options.project_path).resolve()
+    try:
+        configuration = load_config(
+            root,
+            config_path=options.config_path,
+            use_project_config=not options.no_project_config,
+        )
+    except ConfigError as error:
+        raise CliError(str(error)) from error
+    scanner = CodeScanner(
+        root,
+        max_file_size=options.max_file_size,
+        max_files=options.max_files,
+        configuration=configuration,
+    )
+    scanner.scan()
+    files = []
+    for relative in sorted(scanner.analyzed_paths):
+        try:
+            text = read_bounded_text(root / relative, options.max_file_size, root=root)
+        except (OSError, ValueError):
+            continue
+        files.append((relative, text))
+    checked, failures = check_annotations(files, scanner.findings)
+    for failure in failures:
+        console.print(escape(failure.describe()))
+    if checked == 0:
+        console.print("No ruleid:/ok: annotations found.")
+        return EXIT_BELOW_THRESHOLD
+    console.print(f"{checked - len(failures)}/{checked} rule annotations hold.")
+    return EXIT_OK if not failures else EXIT_BELOW_THRESHOLD
 
 
 def _run_analysis(

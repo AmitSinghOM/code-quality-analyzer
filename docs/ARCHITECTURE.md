@@ -82,6 +82,8 @@ code-quality-analyzer/
 │   ├── suppression_ledger.py    # Per-scan ledger of suppressed findings
 │   ├── sql_text.py              # Decides whether a string literal starts a SQL statement
 │   ├── secret_names.py          # Secret-bearing identifier classification shared by every language
+│   ├── secret_literals.py       # SECRET-001: issuer-format credentials in any analyzed file
+│   ├── custom_rules.py          # [[custom_rules]] pattern rules and ruleid:/ok: annotation tests
 │   ├── test_paths.py            # Test-path classification shared by every adapter
 │   ├── manifests.py             # Shared nested-manifest discovery and hardened XML
 │   ├── package_intelligence.py  # Passive Python metadata, modules, imports, cycles

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from ..findings import Finding, Location
@@ -42,6 +43,20 @@ _CONCAT_LEFT = re.compile(r"[A-Za-z0-9_)\]]\s*\+\s*\(?\s*$")
 # Literal prefixes the adapters blank together with the quote: C# ``$``/``@``
 # (interpolated/verbatim), Rust ``r#``/``b``/``br#`` (raw/byte strings).
 _PREFIXED_QUOTE = re.compile(r'(?:\$@|@\$|\$|@|br#*|r#*|b)?(["\'`])')
+
+PROJECT_SANITIZERS: ContextVar[frozenset[str]] = ContextVar(
+    "cqa_sql_sanitizers", default=frozenset()
+)
+"""Project-declared escaping or quoting helpers (``[sql] sanitizers`` in
+``.code-quality.toml``). The scanner sets it for the duration of a scan; a
+call to one of these names counts as a constant operand (Semgrep's
+``pattern-sanitizers``). An entry matches the full dotted callee or its last
+segment: ``"Lit"`` matches ``emit.Lit(x)`` and ``Lit(x)``."""
+
+# printf-style verbs whose output cannot contain a quote: integers, floats,
+# booleans and hex. ``%s``, ``%v``, ``%q`` and ``%c`` stay unsafe.
+_PRINTF_VERB = re.compile(r"%(?:%|(\[\d+\])?[-+# 0]*(?:\d+|\*)?(?:\.(?:\d+|\*))?([A-Za-z]))")
+_NUMERIC_VERBS = frozenset("dbBoOxXeEfFgGtiu")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +78,35 @@ class SqlSyntax:
     concat_right: re.Pattern = _CONCAT_RIGHT
     """``+`` with a non-literal right operand; languages that need an adapter
     call between literal and ``+`` (Rust ``"…".to_string() + &id``) override."""
+
+    const_decls: tuple[re.Pattern, ...] = ()
+    """Declarations the *compiler* guarantees constant (Go ``const``, Kotlin
+    ``const val``, C# ``const``, Rust ``const``/``static``, C++
+    ``constexpr``). Group 1 is the name; the right-hand side is not checked
+    because the language already rejects a runtime value there."""
+
+    immutable_decls: tuple[re.Pattern, ...] = ()
+    """Single-assignment bindings (Java ``final``, Kotlin ``val``, TS
+    ``const``, Rust ``let``, C ``const``/``#define``). Group 1 is the name;
+    the binding counts as constant only when its right-hand side is built
+    from literals and other constants with ``+``."""
+
+    const_blocks: bool = False
+    """Go ``const ( a = ...; b = ... )`` blocks declare every name inside."""
+
+    caps_are_constants: bool = False
+    """Treat an ``UPPER_SNAKE`` name of three or more characters as a
+    constant (Java/Kotlin convention for ``static final`` fields declared in
+    another file)."""
+
+    sanitizers: frozenset[str] = frozenset()
+    """Built-in calls whose result cannot carry a quote (Go
+    ``strconv.Itoa``); projects add their own through
+    :data:`PROJECT_SANITIZERS`."""
+
+    printf_verbs: bool = False
+    """The formatting call uses printf verbs, so an argument consumed by a
+    numeric verb (``%d``, ``%f``, ``%t``, ``%x``) is safe whatever it is."""
 
 
 def _no_interpolation(delimiter: str, prefix: str, content: str) -> bool:
@@ -161,6 +205,230 @@ def literal_spans(source: str, code_text: str) -> Iterable[tuple[int, int]]:
         yield pending[0], pending_end
 
 
+# ---- constant propagation ---------------------------------------------------
+# After Semgrep's constant propagation: a string built only from literals and
+# constants carries no runtime value, so splicing it into SQL is not
+# injection. It is file-local and lexical: names come from declarations in
+# the same file, plus whatever the language itself guarantees constant.
+
+_IDENT_END = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$")
+_IDENT_AT = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*")
+_CAPS_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Z]{3,}")
+_GO_CONST_BLOCK = re.compile(r"\bconst\s*\(")
+_GO_BLOCK_NAME = re.compile(r"(?m)^\s*([A-Za-z_]\w*)\b")
+_MAX_FIXPOINT_ROUNDS = 6
+
+
+class _Expr:
+    """Operand-chain reader over one file's source and blanked code."""
+
+    def __init__(self, source: str, code_text: str, syntax: SqlSyntax) -> None:
+        self.source = source
+        self.code = code_text
+        self.syntax = syntax
+        spans = list(literal_spans(source, code_text))
+        self.starts = {start: end for start, end in spans}
+        self.ends = {end: start for start, end in spans}
+        self.consts: set[str] = set()
+
+    def _skip_forward(self, q: int) -> int:
+        while q < len(self.code) and q not in self.starts and self.code[q].isspace():
+            q += 1
+        return q
+
+    def _skip_back(self, q: int) -> int:
+        while q > 0 and q not in self.ends and self.code[q - 1].isspace():
+            q -= 1
+        return q
+
+    def is_const_name(self, name: str) -> bool:
+        last = name.rsplit(".", 1)[-1]
+        if name in self.consts or last in self.consts:
+            return True
+        return self.syntax.caps_are_constants and _CAPS_NAME.fullmatch(last) is not None
+
+    def operand(self, q: int) -> tuple[int, bool]:
+        """Read one operand at ``q``: ``(end, is_constant)``."""
+        q = self._skip_forward(q)
+        if q in self.starts:
+            return self.starts[q], True
+        match = _IDENT_AT.match(self.code, q)
+        if match is None:
+            return q, False
+        after = self._skip_forward(match.end())
+        if after < len(self.code) and self.code[after] == "(" and self.is_sanitizer(
+            match.group(0)
+        ):
+            close = self._close_paren(after + 1)
+            if close is not None:
+                return close + 1, True
+        if after < len(self.code) and self.code[after] in "([":
+            return after, False  # call or index: a runtime value
+        return match.end(), self.is_const_name(match.group(0))
+
+    def is_sanitizer(self, name: str) -> bool:
+        names = self.syntax.sanitizers | PROJECT_SANITIZERS.get()
+        if not names:
+            return False
+        return any(name == entry or name.endswith("." + entry) for entry in names)
+
+    def _scan(self, q: int, stops: str = "") -> int:
+        """Offset of the first top-level character in ``stops``, or of an
+        unbalanced closing bracket, stepping over literals (raw strings span
+        lines). ``len(code)`` when neither occurs."""
+        depth = 0
+        while q < len(self.code):
+            if q in self.starts:
+                q = self.starts[q]
+                continue
+            char = self.code[q]
+            if char in ")]}" and depth == 0:
+                return q
+            if depth == 0 and char in stops:
+                return q
+            depth += (char in "([{") - (char in ")]}")
+            q += 1
+        return q
+
+    def _close_paren(self, q: int) -> int | None:
+        """Offset of the ``)`` closing a call whose arguments start at ``q``."""
+        close = self._scan(q)
+        return close if self.code[close : close + 1] == ")" else None
+
+    def _skip_arg(self, q: int) -> int:
+        """Offset of the ``,`` or ``)`` that ends the argument starting at ``q``."""
+        return self._scan(q, ",")
+
+    def chain(self, q: int) -> tuple[int, bool]:
+        """Read ``operand (+ operand)*`` from ``q``: ``(end, all_constant)``."""
+        q, constant = self.operand(q)
+        while constant:
+            nxt = self._skip_forward(q)
+            if (
+                nxt < len(self.code)
+                and self.code[nxt] == "+"
+                and self.code[nxt + 1 : nxt + 2] not in ("+", "=")
+            ):
+                q, constant = self.operand(nxt + 1)
+            else:
+                return q, True
+        return q, False
+
+    def left_constant(self, start: int) -> bool:
+        """True when every ``+`` operand left of ``start`` is constant."""
+        q = start
+        while True:
+            q = self._skip_back(q)
+            if q == 0 or self.code[q - 1] != "+" or self.code[q - 2 : q - 1] == "+":
+                return True
+            q = self._skip_back(q - 1)
+            if q in self.ends:
+                q = self.ends[q]
+                continue
+            match = _IDENT_END.search(self.code, 0, q)
+            if match is None or not self.is_const_name(match.group(0)):
+                return False
+            before = self.code[match.start() - 1 : match.start()]
+            if before in (")", "]"):
+                return False
+            q = match.start()
+
+    def args_constant(self, q: int, safe: frozenset[int] = frozenset()) -> bool:
+        """True when ``, a, b)`` after a format literal holds only constants.
+
+        Arguments whose zero-based position is in ``safe`` (consumed by a
+        numeric printf verb) may be anything.
+        """
+        q = self._skip_forward(q)
+        if q >= len(self.code) or self.code[q] != ",":
+            # No arguments: placeholders are inline captures (Rust
+            # ``format!("{id}")``) or the call is not understood.
+            return False
+        position = 0
+        while q < len(self.code) and self.code[q] == ",":
+            if position in safe:
+                q = self._skip_arg(q + 1)
+            else:
+                q, constant = self.chain(q + 1)
+                if not constant:
+                    return False
+                q = self._skip_forward(q)
+            position += 1
+        return q < len(self.code) and self.code[q] == ")"
+
+    def _rhs_end(self, q: int) -> int:
+        """End of a declaration's right-hand side: newline, ``;`` or an
+        unbalanced ``)``."""
+        return self._scan(q, "\n;")
+
+    def in_const_declaration(self, offset: int) -> bool:
+        """True when ``offset`` is inside a compiler-guaranteed constant's
+        initializer: ``const q = `...` + other.Name + `...` `` is constant
+        whatever file ``other.Name`` lives in."""
+        return any(start <= offset < end for start, end in self.const_ranges)
+
+    def collect_constants(self) -> None:
+        self.const_ranges: list[tuple[int, int]] = []
+        self._collect_compiler_constants()
+        self._propagate_bindings()
+
+    def _collect_compiler_constants(self) -> None:
+        for pattern in self.syntax.const_decls:
+            for m in pattern.finditer(self.code):
+                self.consts.add(m.group(1))
+                equals = self.code.find("=", m.end() - 1)
+                if equals >= 0 and "\n" not in self.code[m.end() - 1 : equals]:
+                    self.const_ranges.append((equals, self._rhs_end(equals + 1)))
+        if self.syntax.const_blocks:
+            self.consts.update(_go_const_block_names(self.code))
+            self.const_ranges.extend(_go_const_blocks(self.code))
+
+    def _propagate_bindings(self) -> None:
+        """Fixpoint: a binding is constant once its right-hand side is."""
+        bindings = [
+            (m.group(1), m.end())
+            for pattern in self.syntax.immutable_decls
+            for m in pattern.finditer(self.code)
+        ]
+        for _ in range(_MAX_FIXPOINT_ROUNDS):
+            found = {
+                name
+                for name, rhs in bindings
+                if name not in self.consts and self._constant_rhs(rhs)
+            }
+            if not found:
+                return
+            self.consts.update(found)
+
+    def _constant_rhs(self, rhs: int) -> bool:
+        end, constant = self.chain(rhs)
+        tail = self._skip_forward(end)
+        return constant and (tail >= len(self.code) or self.code[tail] in ";,)}\n")
+
+
+def _go_const_blocks(code_text: str) -> list[tuple[int, int]]:
+    ranges = []
+    for match in _GO_CONST_BLOCK.finditer(code_text):
+        depth, index = 1, match.end()
+        while index < len(code_text) and depth:
+            depth += {"(": 1, ")": -1}.get(code_text[index], 0)
+            index += 1
+        ranges.append((match.end(), index))
+    return ranges
+
+
+def _go_const_block_names(code_text: str) -> set[str]:
+    names: set[str] = set()
+    for match in _GO_CONST_BLOCK.finditer(code_text):
+        depth, index = 1, match.end()
+        while index < len(code_text) and depth:
+            depth += {"(": 1, ")": -1}.get(code_text[index], 0)
+            index += 1
+        body = code_text[match.end() : index - 1]
+        names.update(m.group(1) for m in _GO_BLOCK_NAME.finditer(body))
+    return names
+
+
 def dynamic_sql_offsets(
     source: str,
     code_text: str,
@@ -169,6 +437,7 @@ def dynamic_sql_offsets(
     """Return ``(offset, reason)`` for every dynamically built SQL literal."""
     hits: list[tuple[int, str]] = []
     seen_lines: set[int] = set()
+    expr: _Expr | None = None
     for start, end in literal_spans(source, code_text):
         delimiter = source[start]
         # ``strip`` handles triple-quoted text blocks (Java/Kotlin ``\"\"\"``)
@@ -191,12 +460,74 @@ def dynamic_sql_offsets(
             reason = "string formatting"
         if reason is None:
             continue
+        if reason != "string interpolation":
+            if expr is None:
+                expr = _Expr(source, code_text, syntax)
+                expr.collect_constants()
+            if _built_from_constants(expr, start, end, reason):
+                continue
         line = source.count("\n", 0, start) + 1
         if line in seen_lines:  # one finding per statement line
             continue
         seen_lines.add(line)
         hits.append((start, reason))
     return hits
+
+
+def _built_from_constants(expr: _Expr, start: int, end: int, reason: str) -> bool:
+    """Constant propagation: is every value spliced into the literal constant?"""
+    if expr.in_const_declaration(start):
+        return True
+    if reason == "string concatenation":
+        return _concatenation_constant(expr, start, end)
+    return _formatting_constant(expr, start, end)
+
+
+def _concatenation_constant(expr: _Expr, start: int, end: int) -> bool:
+    # A wrapped or method-called literal (``std::string("…") + id``,
+    # ``"…".to_string() + &id``, ``x + ("…")``) is outside what the operand
+    # reader models: keep the finding.
+    after = expr._skip_forward(end)
+    if expr.syntax.concat_right.match(expr.code[end:]) and expr.code[after : after + 1] != "+":
+        return False
+    before = expr._skip_back(start)
+    if _CONCAT_LEFT.search(expr.code[:start]) and expr.code[before - 1 : before] != "+":
+        return False
+    _, right = expr.chain(start)  # the literal itself is the first operand
+    return right and expr.left_constant(start)
+
+
+def _formatting_constant(expr: _Expr, start: int, end: int) -> bool:
+    """``fmt.Sprintf("...%s", a, b)`` or ``"...".format(a)``."""
+    pattern = expr.syntax.format_method
+    method = pattern.match(expr.code[end:]) if pattern is not None else None  # ``^``-anchored
+    if method is None:
+        safe = _numeric_positions(expr.source[start:end]) if expr.syntax.printf_verbs else None
+        return expr.args_constant(end, safe or frozenset())
+    q, constant = expr.chain(end + method.end())  # first argument has no comma
+    if not constant:
+        return False
+    q = expr._skip_forward(q)
+    return expr.code[q : q + 1] == ")" or expr.args_constant(q)
+
+
+def _numeric_positions(literal: str) -> frozenset[int] | None:
+    """Argument positions consumed by numeric printf verbs, in order.
+
+    ``None`` when the literal uses explicit argument indexes (``%[2]d``) or
+    ``*`` widths, which this positional reading cannot follow.
+    """
+    positions = set()
+    index = 0
+    for match in _PRINTF_VERB.finditer(literal):
+        if match.group(0) == "%%":
+            continue
+        if match.group(1) or "*" in match.group(0):
+            return None
+        if match.group(2) in _NUMERIC_VERBS:
+            positions.add(index)
+        index += 1
+    return frozenset(positions)
 
 
 def dynamic_sql_findings(
@@ -251,23 +582,47 @@ KOTLIN_SQL = SqlSyntax(
     interpolates=_kotlin_interpolates,
     format_call=_format_call("String.format"),
     format_method=re.compile(r"^\s*\.format\s*\("),
+    const_decls=(re.compile(r"\bconst\s+val\s+([A-Za-z_]\w*)"),),
+    immutable_decls=(re.compile(r"\bval\s+([A-Za-z_]\w*)\s*(?::[^=\n]*)?=(?!=)"),),
+    caps_are_constants=True,
 )
 JAVA_SQL = SqlSyntax(
     interpolates=NO_INTERPOLATION,
     format_call=_format_call("String.format", "MessageFormat.format"),
     format_method=re.compile(r"^\s*\.formatted\s*\("),
+    immutable_decls=(re.compile(r"\bfinal\b[^=;(){}]*?\b([A-Za-z_]\w*)\s*=(?!=)"),),
+    caps_are_constants=True,
+    sanitizers=frozenset({"Integer.toString", "Long.toString"}),
+    printf_verbs=True,
 )
 TYPESCRIPT_SQL = SqlSyntax(
     interpolates=_typescript_interpolates,
     format_call=_format_call("util.format", "format", "sprintf"),
+    immutable_decls=(
+        re.compile(r"\bconst\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]*)?=(?!=)"),
+    ),
 )
 CSHARP_SQL = SqlSyntax(
     interpolates=_csharp_interpolates,
     format_call=_format_call("string.Format", "String.Format"),
+    const_decls=(re.compile(r"\bconst\s+[\w.<>\[\]?]+\s+([A-Za-z_]\w*)\s*="),),
+    immutable_decls=(re.compile(r"\breadonly\b[^=;(){}]*?\b([A-Za-z_]\w*)\s*=(?!=)"),),
 )
 GO_SQL = SqlSyntax(
     interpolates=NO_INTERPOLATION,
     format_call=_format_call("fmt.Sprintf", "fmt.Sprint", "fmt.Sprintln"),
+    const_decls=(re.compile(r"\bconst\s+([A-Za-z_]\w*)\b"),),
+    const_blocks=True,
+    sanitizers=frozenset(
+        {
+            "strconv.Itoa",
+            "strconv.FormatInt",
+            "strconv.FormatUint",
+            "strconv.FormatFloat",
+            "strconv.FormatBool",
+        }
+    ),
+    printf_verbs=True,
 )
 RUST_SQL = SqlSyntax(
     interpolates=NO_INTERPOLATION,  # ``format!("{id}")`` is a formatting call below
@@ -275,10 +630,19 @@ RUST_SQL = SqlSyntax(
     concat_right=re.compile(
         r"^\s*(?:\.(?:to_string|to_owned|into)\(\))?\s*\+\s*(?=[&A-Za-z_(\[])"
     ),
+    const_decls=(re.compile(r"\b(?:const|static)\s+([A-Za-z_]\w*)\s*:"),),
 )
 C_SQL = SqlSyntax(
     interpolates=NO_INTERPOLATION,
     format_call=_format_call(
         "snprintf", "sprintf", "asprintf", "std::format", "fmt::format", "fmt::sprintf"
+    ),
+    printf_verbs=True,
+    const_decls=(
+        re.compile(r"\bconstexpr\b[^=;(){}]*?\b([A-Za-z_]\w*)\s*(?:\[\s*\])?\s*="),
+    ),
+    immutable_decls=(
+        re.compile(r"#\s*define\s+([A-Za-z_]\w*)[ \t]+"),
+        re.compile(r"\bconst\b[^=;(){}]*?\b([A-Za-z_]\w*)\s*(?:\[\s*\])?\s*=(?!=)"),
     ),
 )

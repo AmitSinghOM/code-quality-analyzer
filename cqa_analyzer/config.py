@@ -10,6 +10,12 @@ from pathlib import Path
 
 import tomllib
 
+from .custom_rules import (
+    ANY_LANGUAGE,
+    CUSTOM_CATEGORIES,
+    CUSTOM_SEVERITIES,
+    CustomRule,
+)
 from .safe_io import SafeReadError, read_bounded_text, read_failure_message
 
 CONFIG_NAME = ".code-quality.toml"
@@ -17,6 +23,12 @@ MAX_CONFIG_SIZE = 256 * 1024
 MAX_PATTERNS = 1_000
 MAX_PATTERN_LENGTH = 512
 _RULE_ID = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$")
+MAX_CUSTOM_RULES = 200
+MAX_SANITIZERS = 200
+_CALLEE = re.compile(r"^[A-Za-z_$][\w$]*(?:(?:\.|::)[A-Za-z_$][\w$]*)*$")
+_CUSTOM_LANGUAGES = frozenset(
+    {"python", "go", "typescript", "java", "kotlin", "csharp", "c", "rust", ANY_LANGUAGE}
+)
 
 
 class ConfigError(ValueError):
@@ -50,6 +62,8 @@ class AnalyzerConfig:
 
     analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
     rules: tuple[tuple[str, RulePolicy], ...] = ()
+    sql_sanitizers: tuple[str, ...] = ()
+    custom_rules: tuple[CustomRule, ...] = ()
 
     def policy_for(self, rule_id: str) -> RulePolicy:
         return dict(self.rules).get(rule_id, RulePolicy())
@@ -78,6 +92,13 @@ class AnalyzerConfig:
                 for rule_id, policy in self.rules
             },
         }
+        # Only when set, like keep_directories: older fingerprints stay valid.
+        if self.sql_sanitizers:
+            payload["sql"] = {"sanitizers": list(self.sql_sanitizers)}
+        if self.custom_rules:
+            payload["custom_rules"] = {
+                rule.rule_id: rule.fingerprint_payload() for rule in self.custom_rules
+            }
         encoded = json.dumps(
             payload,
             sort_keys=True,
@@ -163,7 +184,7 @@ def _load_toml(path: Path, root: Path) -> dict:
 
 
 def _parse_config(data: dict) -> AnalyzerConfig:
-    _reject_unknown(data, {"analysis", "rules"}, "configuration")
+    _reject_unknown(data, {"analysis", "rules", "sql", "custom_rules"}, "configuration")
     analysis_data = _table(data.get("analysis"), "analysis")
     _reject_unknown(
         analysis_data,
@@ -206,7 +227,137 @@ def _parse_config(data: dict) -> AnalyzerConfig:
                 ),
             )
         )
-    return AnalyzerConfig(analysis=analysis, rules=tuple(rules))
+    sql_data = _table(data.get("sql"), "sql")
+    _reject_unknown(sql_data, {"sanitizers"}, "sql")
+    return AnalyzerConfig(
+        analysis=analysis,
+        rules=tuple(rules),
+        sql_sanitizers=_sanitizers(sql_data.get("sanitizers")),
+        custom_rules=_custom_rules(data.get("custom_rules")),
+    )
+
+
+def _sanitizers(value) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError("sql.sanitizers must be an array of strings.")
+    if len(value) > MAX_SANITIZERS:
+        raise ConfigError("sql.sanitizers contains too many names.")
+    for name in value:
+        if not _CALLEE.fullmatch(name):
+            raise ConfigError(f"sql.sanitizers entries must be function names; got {name!r}.")
+    return tuple(sorted(set(value)))
+
+
+_CUSTOM_KEYS = {
+    "id",
+    "message",
+    "pattern",
+    "pattern_not",
+    "languages",
+    "severity",
+    "category",
+    "remediation",
+    "target",
+    "contains",
+    "paths",
+    "exclude",
+    "fix",
+}
+
+
+def _custom_rules(value) -> tuple[CustomRule, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ConfigError("custom_rules must be an array of tables ([[custom_rules]]).")
+    if len(value) > MAX_CUSTOM_RULES:
+        raise ConfigError("custom_rules contains too many rules.")
+    from .rule_metadata import builtin_rule_ids  # local: rule_metadata imports nothing back
+
+    builtin = set(builtin_rule_ids())
+    rules: dict[str, CustomRule] = {}
+    for index, item in enumerate(value):
+        rule_id = _custom_rule_id(item, f"custom_rules[{index}]", builtin, rules)
+        rules[rule_id] = _custom_rule(item, rule_id)
+    return tuple(rules[key] for key in sorted(rules))
+
+
+def _custom_rule_id(item: dict, name: str, builtin: set[str], seen: dict) -> str:
+    _reject_unknown(item, _CUSTOM_KEYS, name)
+    rule_id = item.get("id")
+    if not isinstance(rule_id, str) or not _RULE_ID.fullmatch(rule_id):
+        raise ConfigError(f"{name}.id must look like ACME-SQL-001.")
+    if rule_id in builtin:
+        raise ConfigError(f"{name}.id {rule_id} is a built-in rule ID.")
+    if rule_id in seen:
+        raise ConfigError(f"{name}.id {rule_id} is defined twice.")
+    return rule_id
+
+
+def _custom_rule(item: dict, rule_id: str) -> CustomRule:
+    name = f"custom_rules.{rule_id}"
+    languages = _string_list(item.get("languages"), f"{name}.languages") or (ANY_LANGUAGE,)
+    unknown = sorted(set(languages) - _CUSTOM_LANGUAGES)
+    if unknown:
+        raise ConfigError(f"{name}.languages has unknown language {unknown[0]!r}.")
+    return CustomRule(
+        rule_id=rule_id,
+        message=_text(item.get("message"), f"{name}.message", required=True),
+        pattern=_regex(item.get("pattern"), f"{name}.pattern"),
+        languages=tuple(sorted(set(languages))),
+        pattern_not=tuple(
+            _regex(entry, f"{name}.pattern_not")
+            for entry in _string_list(item.get("pattern_not"), f"{name}.pattern_not")
+        ),
+        severity=_choice(item, "severity", CUSTOM_SEVERITIES, "warning", name),
+        category=_choice(item, "category", CUSTOM_CATEGORIES, "correctness", name),
+        remediation=_text(item.get("remediation"), f"{name}.remediation") or "",
+        target=_choice(item, "target", ("code", "source"), "code", name),
+        contains=_string_list(item.get("contains"), f"{name}.contains"),
+        paths=_patterns(item.get("paths"), f"{name}.paths"),
+        exclude=_patterns(item.get("exclude"), f"{name}.exclude"),
+        fix=_text(item.get("fix"), f"{name}.fix"),
+    )
+
+
+def _choice(item: dict, key: str, allowed: tuple[str, ...], default: str, name: str) -> str:
+    value = item.get(key, default)
+    if value not in allowed:
+        raise ConfigError(f"{name}.{key} must be one of: {', '.join(allowed)}.")
+    return value
+
+
+def _text(value, name: str, *, required: bool = False) -> str | None:
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > 1_000:
+        raise ConfigError(f"{name} must be a non-empty string of at most 1000 characters.")
+    return value.strip()
+
+
+def _string_list(value, name: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise ConfigError(f"{name} must be a string or an array of strings.")
+    if len(value) > 50:
+        raise ConfigError(f"{name} has too many entries.")
+    return tuple(value)
+
+
+def _regex(value, name: str) -> re.Pattern:
+    if not isinstance(value, str) or not value or len(value) > MAX_PATTERN_LENGTH:
+        raise ConfigError(
+            f"{name} must be a regular expression of 1-{MAX_PATTERN_LENGTH} characters."
+        )
+    try:
+        return re.compile(value, re.MULTILINE)
+    except re.error as error:
+        raise ConfigError(f"{name} is not a valid regular expression: {error}.") from error
 
 
 def _load_gitignore(path: Path, root: Path) -> tuple[str, ...]:
