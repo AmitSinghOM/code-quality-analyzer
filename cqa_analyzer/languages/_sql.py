@@ -272,41 +272,32 @@ class _Expr:
             return False
         return any(name == entry or name.endswith("." + entry) for entry in names)
 
-    def _close_paren(self, q: int) -> int | None:
-        """Offset of the ``)`` closing a call whose arguments start at ``q``."""
+    def _scan(self, q: int, stops: str = "") -> int:
+        """Offset of the first top-level character in ``stops``, or of an
+        unbalanced closing bracket, stepping over literals (raw strings span
+        lines). ``len(code)`` when neither occurs."""
         depth = 0
         while q < len(self.code):
             if q in self.starts:
                 q = self.starts[q]
                 continue
             char = self.code[q]
-            if char in "([{":
-                depth += 1
-            elif char in ")]}":
-                if depth == 0:
-                    return q if char == ")" else None
-                depth -= 1
+            if char in ")]}" and depth == 0:
+                return q
+            if depth == 0 and char in stops:
+                return q
+            depth += (char in "([{") - (char in ")]}")
             q += 1
-        return None
+        return q
+
+    def _close_paren(self, q: int) -> int | None:
+        """Offset of the ``)`` closing a call whose arguments start at ``q``."""
+        close = self._scan(q)
+        return close if self.code[close : close + 1] == ")" else None
 
     def _skip_arg(self, q: int) -> int:
         """Offset of the ``,`` or ``)`` that ends the argument starting at ``q``."""
-        depth = 0
-        while q < len(self.code):
-            if q in self.starts:
-                q = self.starts[q]
-                continue
-            char = self.code[q]
-            if char in "([{":
-                depth += 1
-            elif char in ")]}":
-                if depth == 0:
-                    return q
-                depth -= 1
-            elif char == "," and depth == 0:
-                return q
-            q += 1
-        return q
+        return self._scan(q, ",")
 
     def chain(self, q: int) -> tuple[int, bool]:
         """Read ``operand (+ operand)*`` from ``q``: ``(end, all_constant)``."""
@@ -367,23 +358,8 @@ class _Expr:
 
     def _rhs_end(self, q: int) -> int:
         """End of a declaration's right-hand side: newline, ``;`` or an
-        unbalanced ``)``, stepping over literals (raw strings span lines)."""
-        depth = 0
-        while q < len(self.code):
-            if q in self.starts:
-                q = self.starts[q]
-                continue
-            char = self.code[q]
-            if char in "([{":
-                depth += 1
-            elif char in ")]}":
-                if depth == 0:
-                    return q
-                depth -= 1
-            elif depth == 0 and char in "\n;":
-                return q
-            q += 1
-        return q
+        unbalanced ``)``."""
+        return self._scan(q, "\n;")
 
     def in_const_declaration(self, offset: int) -> bool:
         """True when ``offset`` is inside a compiler-guaranteed constant's
@@ -393,6 +369,10 @@ class _Expr:
 
     def collect_constants(self) -> None:
         self.const_ranges: list[tuple[int, int]] = []
+        self._collect_compiler_constants()
+        self._propagate_bindings()
+
+    def _collect_compiler_constants(self) -> None:
         for pattern in self.syntax.const_decls:
             for m in pattern.finditer(self.code):
                 self.consts.add(m.group(1))
@@ -402,23 +382,28 @@ class _Expr:
         if self.syntax.const_blocks:
             self.consts.update(_go_const_block_names(self.code))
             self.const_ranges.extend(_go_const_blocks(self.code))
+
+    def _propagate_bindings(self) -> None:
+        """Fixpoint: a binding is constant once its right-hand side is."""
         bindings = [
             (m.group(1), m.end())
             for pattern in self.syntax.immutable_decls
             for m in pattern.finditer(self.code)
         ]
         for _ in range(_MAX_FIXPOINT_ROUNDS):
-            grew = False
-            for name, rhs in bindings:
-                if name in self.consts:
-                    continue
-                end, constant = self.chain(rhs)
-                tail = self._skip_forward(end)
-                if constant and (tail >= len(self.code) or self.code[tail] in ";,)}\n"):
-                    self.consts.add(name)
-                    grew = True
-            if not grew:
+            found = {
+                name
+                for name, rhs in bindings
+                if name not in self.consts and self._constant_rhs(rhs)
+            }
+            if not found:
                 return
+            self.consts.update(found)
+
+    def _constant_rhs(self, rhs: int) -> bool:
+        end, constant = self.chain(rhs)
+        tail = self._skip_forward(end)
+        return constant and (tail >= len(self.code) or self.code[tail] in ";,)}\n")
 
 
 def _go_const_blocks(code_text: str) -> list[tuple[int, int]]:
@@ -494,20 +479,26 @@ def _built_from_constants(expr: _Expr, start: int, end: int, reason: str) -> boo
     if expr.in_const_declaration(start):
         return True
     if reason == "string concatenation":
-        # A wrapped or method-called literal (``std::string("…") + id``,
-        # ``"…".to_string() + &id``, ``x + ("…")``) is outside what the
-        # operand reader models: keep the finding.
-        if expr.syntax.concat_right.match(expr.code[end:]) and expr.code[
-            expr._skip_forward(end) : expr._skip_forward(end) + 1
-        ] != "+":
-            return False
-        if _CONCAT_LEFT.search(expr.code[:start]) and expr.code[
-            expr._skip_back(start) - 1 : expr._skip_back(start)
-        ] != "+":
-            return False
-        _, right = expr.chain(start)  # the literal itself is the first operand
-        return right and expr.left_constant(start)
-    # string formatting: ``fmt.Sprintf("...%s", a, b)`` or ``"...".format(a)``
+        return _concatenation_constant(expr, start, end)
+    return _formatting_constant(expr, start, end)
+
+
+def _concatenation_constant(expr: _Expr, start: int, end: int) -> bool:
+    # A wrapped or method-called literal (``std::string("…") + id``,
+    # ``"…".to_string() + &id``, ``x + ("…")``) is outside what the operand
+    # reader models: keep the finding.
+    after = expr._skip_forward(end)
+    if expr.syntax.concat_right.match(expr.code[end:]) and expr.code[after : after + 1] != "+":
+        return False
+    before = expr._skip_back(start)
+    if _CONCAT_LEFT.search(expr.code[:start]) and expr.code[before - 1 : before] != "+":
+        return False
+    _, right = expr.chain(start)  # the literal itself is the first operand
+    return right and expr.left_constant(start)
+
+
+def _formatting_constant(expr: _Expr, start: int, end: int) -> bool:
+    """``fmt.Sprintf("...%s", a, b)`` or ``"...".format(a)``."""
     pattern = expr.syntax.format_method
     method = pattern.match(expr.code[end:]) if pattern is not None else None  # ``^``-anchored
     if method is None:

@@ -6,7 +6,7 @@ import pytest
 
 from cqa_analyzer.languages.go import (
     _strip_comments_and_strings,
-    _strip_comments_and_strings_reference,
+    _go_lexer_oracle,
 )
 
 CASES = [
@@ -26,7 +26,7 @@ CASES = [
 def test_known_cases_match_the_reference(source, blank_strings):
     assert _strip_comments_and_strings(
         source, blank_strings=blank_strings
-    ) == _strip_comments_and_strings_reference(source, blank_strings=blank_strings)
+    ) == _go_lexer_oracle(source, blank_strings=blank_strings)
 
 
 def test_random_sources_match_the_reference():
@@ -37,4 +37,4 @@ def test_random_sources_match_the_reference():
         for blank_strings in (True, False):
             assert _strip_comments_and_strings(
                 source, blank_strings=blank_strings
-            ) == _strip_comments_and_strings_reference(source, blank_strings=blank_strings), source
+            ) == _go_lexer_oracle(source, blank_strings=blank_strings), source

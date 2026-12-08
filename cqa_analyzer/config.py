@@ -279,49 +279,54 @@ def _custom_rules(value) -> tuple[CustomRule, ...]:
     builtin = set(builtin_rule_ids())
     rules: dict[str, CustomRule] = {}
     for index, item in enumerate(value):
-        name = f"custom_rules[{index}]"
-        _reject_unknown(item, _CUSTOM_KEYS, name)
-        rule_id = item.get("id")
-        if not isinstance(rule_id, str) or not _RULE_ID.fullmatch(rule_id):
-            raise ConfigError(f"{name}.id must look like ACME-SQL-001.")
-        if rule_id in builtin:
-            raise ConfigError(f"{name}.id {rule_id} is a built-in rule ID.")
-        if rule_id in rules:
-            raise ConfigError(f"{name}.id {rule_id} is defined twice.")
-        name = f"custom_rules.{rule_id}"
-        message = _text(item.get("message"), f"{name}.message", required=True)
-        languages = _string_list(item.get("languages"), f"{name}.languages") or (ANY_LANGUAGE,)
-        unknown = sorted(set(languages) - _CUSTOM_LANGUAGES)
-        if unknown:
-            raise ConfigError(f"{name}.languages has unknown language {unknown[0]!r}.")
-        severity = item.get("severity", "warning")
-        if severity not in CUSTOM_SEVERITIES:
-            raise ConfigError(f"{name}.severity must be note, warning or error.")
-        category = item.get("category", "correctness")
-        if category not in CUSTOM_CATEGORIES:
-            raise ConfigError(f"{name}.category must be one of {', '.join(CUSTOM_CATEGORIES)}.")
-        target = item.get("target", "code")
-        if target not in ("code", "source"):
-            raise ConfigError(f'{name}.target must be "code" or "source".')
-        rules[rule_id] = CustomRule(
-            rule_id=rule_id,
-            message=message,
-            pattern=_regex(item.get("pattern"), f"{name}.pattern"),
-            languages=tuple(sorted(set(languages))),
-            pattern_not=tuple(
-                _regex(entry, f"{name}.pattern_not")
-                for entry in _string_list(item.get("pattern_not"), f"{name}.pattern_not")
-            ),
-            severity=severity,
-            category=category,
-            remediation=_text(item.get("remediation"), f"{name}.remediation") or "",
-            target=target,
-            contains=_string_list(item.get("contains"), f"{name}.contains"),
-            paths=_patterns(item.get("paths"), f"{name}.paths"),
-            exclude=_patterns(item.get("exclude"), f"{name}.exclude"),
-            fix=_text(item.get("fix"), f"{name}.fix"),
-        )
+        rule_id = _custom_rule_id(item, f"custom_rules[{index}]", builtin, rules)
+        rules[rule_id] = _custom_rule(item, rule_id)
     return tuple(rules[key] for key in sorted(rules))
+
+
+def _custom_rule_id(item: dict, name: str, builtin: set[str], seen: dict) -> str:
+    _reject_unknown(item, _CUSTOM_KEYS, name)
+    rule_id = item.get("id")
+    if not isinstance(rule_id, str) or not _RULE_ID.fullmatch(rule_id):
+        raise ConfigError(f"{name}.id must look like ACME-SQL-001.")
+    if rule_id in builtin:
+        raise ConfigError(f"{name}.id {rule_id} is a built-in rule ID.")
+    if rule_id in seen:
+        raise ConfigError(f"{name}.id {rule_id} is defined twice.")
+    return rule_id
+
+
+def _custom_rule(item: dict, rule_id: str) -> CustomRule:
+    name = f"custom_rules.{rule_id}"
+    languages = _string_list(item.get("languages"), f"{name}.languages") or (ANY_LANGUAGE,)
+    unknown = sorted(set(languages) - _CUSTOM_LANGUAGES)
+    if unknown:
+        raise ConfigError(f"{name}.languages has unknown language {unknown[0]!r}.")
+    return CustomRule(
+        rule_id=rule_id,
+        message=_text(item.get("message"), f"{name}.message", required=True),
+        pattern=_regex(item.get("pattern"), f"{name}.pattern"),
+        languages=tuple(sorted(set(languages))),
+        pattern_not=tuple(
+            _regex(entry, f"{name}.pattern_not")
+            for entry in _string_list(item.get("pattern_not"), f"{name}.pattern_not")
+        ),
+        severity=_choice(item, "severity", CUSTOM_SEVERITIES, "warning", name),
+        category=_choice(item, "category", CUSTOM_CATEGORIES, "correctness", name),
+        remediation=_text(item.get("remediation"), f"{name}.remediation") or "",
+        target=_choice(item, "target", ("code", "source"), "code", name),
+        contains=_string_list(item.get("contains"), f"{name}.contains"),
+        paths=_patterns(item.get("paths"), f"{name}.paths"),
+        exclude=_patterns(item.get("exclude"), f"{name}.exclude"),
+        fix=_text(item.get("fix"), f"{name}.fix"),
+    )
+
+
+def _choice(item: dict, key: str, allowed: tuple[str, ...], default: str, name: str) -> str:
+    value = item.get(key, default)
+    if value not in allowed:
+        raise ConfigError(f"{name}.{key} must be one of: {', '.join(allowed)}.")
+    return value
 
 
 def _text(value, name: str, *, required: bool = False) -> str | None:

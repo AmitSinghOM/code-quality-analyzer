@@ -65,41 +65,56 @@ def secret_findings(source: str, display_path: str, identity_path: str) -> Itera
     if not any(marker in source for marker in _PREFILTER):
         return
     seen_lines: set[int] = set()
+    for kind, match in _credentials(source):
+        line = source.count("\n", 0, match.start()) + 1
+        if line in seen_lines:
+            continue
+        seen_lines.add(line)
+        yield _finding(kind, match, line, source, display_path, identity_path)
+
+
+def _credentials(source: str) -> Iterator[tuple[str, re.Match]]:
     for kind, pattern in _KINDS:
         for match in pattern.finditer(source):
-            value = match.group(1)
-            if kind != "private key" and _PLACEHOLDER.search(value):
-                continue
-            if kind == "private key" and _is_placeholder_key(source, match.end()):
-                continue
-            line = source.count("\n", 0, match.start()) + 1
-            if line in seen_lines:
-                continue
-            seen_lines.add(line)
-            column = match.start() - (source.rfind("\n", 0, match.start()) + 1) + 1
-            digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
-            yield Finding(
-                rule_id=RULE_ID,
-                category="security",
-                # warning like every security rule, so an existing
-                # ``--fail-on error`` gate does not start failing on upgrade.
-                severity="warning",
-                confidence="medium",
-                message=f"Hard-coded {kind} in source.",
-                location=Location(
-                    display_path,
-                    line,
-                    column,
-                    identity_path=identity_path,
-                    # Never the line text: the baseline identity would hold the secret.
-                    context=f"secret:{kind}:{digest}",
-                ),
-                remediation=(
-                    "Revoke and rotate the credential, then load it from the "
-                    "environment or a secret manager."
-                ),
-                evidence="lexical",
-            )
+            if kind == "private key":
+                if not _is_placeholder_key(source, match.end()):
+                    yield kind, match
+            elif not _PLACEHOLDER.search(match.group(1)):
+                yield kind, match
+
+
+def _finding(
+    kind: str,
+    match: re.Match,
+    line: int,
+    source: str,
+    display_path: str,
+    identity_path: str,
+) -> Finding:
+    column = match.start() - (source.rfind("\n", 0, match.start()) + 1) + 1
+    digest = hashlib.sha256(match.group(1).encode("utf-8")).hexdigest()[:16]
+    return Finding(
+        rule_id=RULE_ID,
+        category="security",
+        # warning like every security rule, so an existing
+        # ``--fail-on error`` gate does not start failing on upgrade.
+        severity="warning",
+        confidence="medium",
+        message=f"Hard-coded {kind} in source.",
+        location=Location(
+            display_path,
+            line,
+            column,
+            identity_path=identity_path,
+            # Never the line text: the baseline identity would hold the secret.
+            context=f"secret:{kind}:{digest}",
+        ),
+        remediation=(
+            "Revoke and rotate the credential, then load it from the "
+            "environment or a secret manager."
+        ),
+        evidence="lexical",
+    )
 
 
 def _is_placeholder_key(source: str, offset: int) -> bool:

@@ -297,7 +297,8 @@ def _functions(tree, spec: GrammarSpec) -> list:
 
         query = _function_query(spec.module, tuple(sorted(spec.function_types)))
         nodes = QueryCursor(query).captures(tree.root_node).get("function", [])
-    except Exception:  # noqa: BLE001 - older runtime: exact Python fallback
+    except (ImportError, AttributeError, TypeError, ValueError):
+        # An older tree-sitter runtime without QueryCursor/captures: exact Python fallback.
         return [node for node in _walk(tree.root_node) if node.type in spec.function_types]
     return sorted(nodes, key=lambda node: (node.start_byte, -node.end_byte))
 

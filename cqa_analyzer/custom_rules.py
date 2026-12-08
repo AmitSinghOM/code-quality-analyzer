@@ -16,12 +16,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
-from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
 
 from .findings import Finding, Location
-from .rule_metadata import RuleMetadata
+from .rule_metadata import ACTIVE_CUSTOM_RULES, RuleMetadata
 
 CUSTOM_CATEGORIES = ("correctness", "security", "maintainability", "performance", "style")
 CUSTOM_SEVERITIES = ("note", "warning", "error")
@@ -89,13 +88,6 @@ class CustomRule:
         )
 
 
-# Metadata of the active scan's custom rules, so reporters (SARIF rule
-# descriptors, --explain from the MCP server) resolve them like built-ins.
-ACTIVE_CUSTOM_RULES: ContextVar[MappingProxyType] = ContextVar(
-    "cqa_custom_rules", default=MappingProxyType({})
-)
-
-
 def activate(rules: Iterable[CustomRule]) -> None:
     ACTIVE_CUSTOM_RULES.set(MappingProxyType({rule.rule_id: rule.metadata() for rule in rules}))
 
@@ -110,30 +102,17 @@ def evaluate(
     path_selected,
 ) -> Iterator[Finding]:
     """Yield one finding per matching line."""
-    if rule.paths and not any(path_selected(glob, identity_path) for glob in rule.paths):
-        return
-    if any(path_selected(glob, identity_path) for glob in rule.exclude):
+    if not _selects_path(rule, identity_path, path_selected):
         return
     text = source if rule.target == "source" else code_text
     if any(literal not in text for literal in rule.contains):
         return
+    message = rule.message if rule.fix is None else f"{rule.message} Suggested fix: {rule.fix}"
     seen_lines: set[int] = set()
-    for match in rule.pattern.finditer(text):
-        if match.end() == match.start():
-            continue
-        line_start = text.rfind("\n", 0, match.start()) + 1
-        line_end = text.find("\n", match.end())
-        # pattern_not reads the raw source of the matched lines, strings and
-        # comments included, so an exclusion can name an argument literal.
-        matched_lines = source[line_start : len(source) if line_end < 0 else line_end]
-        if any(exclusion.search(matched_lines) for exclusion in rule.pattern_not):
-            continue
-        line = text.count("\n", 0, match.start()) + 1
+    for line, column in _match_positions(rule, source, text):
         if line in seen_lines:
             continue
         seen_lines.add(line)
-        column = match.start() - line_start + 1
-        message = rule.message if rule.fix is None else f"{rule.message} Suggested fix: {rule.fix}"
         yield Finding(
             rule_id=rule.rule_id,
             category=rule.category,
@@ -144,6 +123,27 @@ def evaluate(
             remediation=rule.remediation or rule.fix or "See the project's rule definition.",
             evidence="lexical",
         )
+
+
+def _selects_path(rule: CustomRule, identity_path: str, path_selected) -> bool:
+    if rule.paths and not any(path_selected(glob, identity_path) for glob in rule.paths):
+        return False
+    return not any(path_selected(glob, identity_path) for glob in rule.exclude)
+
+
+def _match_positions(rule: CustomRule, source: str, text: str) -> Iterator[tuple[int, int]]:
+    """``(line, column)`` of each non-empty match that no ``pattern_not`` drops."""
+    for match in rule.pattern.finditer(text):
+        if match.end() == match.start():
+            continue
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        line_end = text.find("\n", match.end())
+        # pattern_not reads the raw source of the matched lines, strings and
+        # comments included, so an exclusion can name an argument literal.
+        matched_lines = source[line_start : len(source) if line_end < 0 else line_end]
+        if any(exclusion.search(matched_lines) for exclusion in rule.pattern_not):
+            continue
+        yield text.count("\n", 0, match.start()) + 1, match.start() - line_start + 1
 
 
 # ---- ruleid: / ok: annotations ----------------------------------------------

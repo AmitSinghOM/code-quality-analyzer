@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
@@ -1529,13 +1530,18 @@ _RULES = _attach_not_when(_RULES)
 _CATALOG = MappingProxyType({rule.rule_id: rule for rule in _RULES})
 
 
+# Metadata of the active scan's ``[[custom_rules]]`` (set by the scanner through
+# ``custom_rules.activate``), so reporters resolve them like built-in rules.
+ACTIVE_CUSTOM_RULES: ContextVar[MappingProxyType] = ContextVar(
+    "cqa_custom_rules", default=MappingProxyType({})
+)
+
+
 def rule_metadata(rule_id: str) -> RuleMetadata:
     """Return metadata for a built-in rule or fail closed."""
     try:
         return _CATALOG[rule_id]
     except KeyError as error:
-        from .custom_rules import ACTIVE_CUSTOM_RULES  # leaf import; avoids a cycle
-
         custom = ACTIVE_CUSTOM_RULES.get().get(rule_id)
         if custom is not None:
             return custom
@@ -1672,8 +1678,6 @@ def help_url(rule_id: str, version: str) -> str:
     try:
         anchor = _RULE_ANCHORS[rule_id]
     except KeyError as error:
-        from .custom_rules import ACTIVE_CUSTOM_RULES
-
         if rule_id in ACTIVE_CUSTOM_RULES.get():
             return f"{RULES_DOCUMENT_URL.format(version=version)}#custom-rules"
         raise ValueError(f"Missing built-in rule documentation anchor for {rule_id}") from error

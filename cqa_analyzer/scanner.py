@@ -300,17 +300,7 @@ class CodeScanner:
         rules = [rule for rule in self.configuration.custom_rules if rule.applies_to(language_id)]
         if not rules:
             return
-        code_text = getattr(parsed.facts, "code_text", None)
-        if language_id == "python" or not isinstance(code_text, str) or len(code_text) != len(
-            content
-        ):
-            # Python's signal text is lower-cased; re-blank with case kept.
-            code_text, _ = strip_comments_and_strings(content)
-            tail = content[len(code_text) :]
-            if len(code_text) < len(content) and not tail.strip():
-                code_text += tail  # splitlines() dropped the final newline
-            if len(code_text) != len(content):
-                code_text = content  # CRLF or tokenizer failure: fall back to raw text
+        code_text = _custom_code_text(language_id, parsed, content)
         for rule in rules:
             self._add_findings(
                 custom_rules.evaluate(
@@ -429,6 +419,20 @@ class CodeScanner:
                 for result in self.project_results.values()
             )
         )
+
+
+def _custom_code_text(language_id: str, parsed: ParsedFile, content: str) -> str:
+    """Comment- and string-blanked text, offset-aligned with ``content``."""
+    code_text = getattr(parsed.facts, "code_text", None)
+    if language_id != "python" and isinstance(code_text, str) and len(code_text) == len(content):
+        return code_text
+    # Python's signal text is lower-cased; re-blank with case kept.
+    code_text, _ = strip_comments_and_strings(content)
+    tail = content[len(code_text) :]
+    if len(code_text) < len(content) and not tail.strip():
+        code_text += tail  # splitlines() dropped the final newline
+    # CRLF or a tokenizer failure: fall back to the raw text.
+    return code_text if len(code_text) == len(content) else content
 
 
 def _apply_rule_evidence(finding: Finding) -> Finding:

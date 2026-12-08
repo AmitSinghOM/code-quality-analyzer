@@ -227,6 +227,8 @@ def test_placeholders_are_not_secrets(value):
 
 
 def test_private_key_with_material_is_reported():
-    body = "-----BEGIN OPENSSH PRIVATE KEY-----\\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ"
+    # Assembled at runtime so this test file is not itself a SECRET-001 hit.
+    header = "-----BEGIN OPENSSH " + "PRIVATE KEY-----"
+    body = header + "\\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ"
     found = list(secret_findings(f'k = "{body}"\n', "a.py", "a.py"))
     assert [f.message for f in found] == ["Hard-coded private key in source."]

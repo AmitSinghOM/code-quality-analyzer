@@ -422,16 +422,18 @@ def _ts_imports(metadata_text: str, code_text: str | None = None) -> tuple[str, 
     check = code_text is not None and len(code_text) == len(metadata_text)
     for pattern in (_FROM_IMPORT, _SIDE_EFFECT_IMPORT, _CALL_IMPORT):
         for match in pattern.finditer(metadata_text):
-            if check:
-                keyword = _IMPORT_KEYWORD.search(metadata_text, match.start(), match.end())
-                if keyword is None:
-                    continue
-                if code_text[keyword.start() : keyword.end()] != keyword.group(0):
-                    continue
+            if check and not _keyword_is_code(metadata_text, code_text, match):
+                continue
             specifiers.add(match.group(1))
             if len(specifiers) >= _MAX_TS_IMPORTS:
                 break
     return tuple(sorted(specifiers)[:_MAX_TS_IMPORTS])
+
+
+def _keyword_is_code(metadata_text: str, code_text: str, match: re.Match) -> bool:
+    """The match's import keyword survives string blanking, so it is code."""
+    keyword = _IMPORT_KEYWORD.search(metadata_text, match.start(), match.end())
+    return keyword is not None and code_text[keyword.start() : keyword.end()] == keyword.group(0)
 
 
 def _ts_identifiers(code_text: str) -> tuple[str, ...]:

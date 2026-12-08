@@ -846,7 +846,8 @@ def _strip_comments_and_strings(
     return "".join(pieces), complete
 
 
-def _strip_comments_and_strings_reference(
+# Frozen pre-4.0 lexer, kept only as the oracle for the 4.0 lexer's equivalence test.
+def _go_lexer_oracle(  # cqa: ignore=PY-MAINT-001,PY-MAINT-002,PY-MAINT-003 reason="test oracle"
     source: str,
     *,
     blank_strings: bool = True,
