@@ -6,7 +6,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .cache import CacheStore
-from .config import AnalyzerConfig
+from . import custom_rules
+from .config import AnalyzerConfig, _glob_matches
 
 from .discovery import (
     DEFAULT_MAX_FILE_SIZE,
@@ -25,7 +26,10 @@ from .protocols import (
     SignalObservation,
     SourceFile,
 )
+from .languages._sql import PROJECT_SANITIZERS
 from .registry import PluginRegistry
+from .secret_literals import secret_findings
+from .signals import strip_comments_and_strings
 from .rule_metadata import TEST_PATH_DOWNGRADED_NAMES, rule_metadata, stamp_evidence
 from .suppression_ledger import SuppressionLedger, open_ledger
 from .test_paths import is_test_path
@@ -97,6 +101,16 @@ class CodeScanner:
             raise RuntimeError("CodeScanner instances are single-use")
         self._scanned = True
         self.suppressions = open_ledger()
+        # Set, not reset: reporters resolve custom rule metadata after scan().
+        custom_rules.activate(self.configuration.custom_rules)
+        sanitizers = PROJECT_SANITIZERS.set(frozenset(self.configuration.sql_sanitizers))
+        try:
+            self._scan_files()
+        finally:
+            PROJECT_SANITIZERS.reset(sanitizers)
+        return self.dsa_found, self.design_found
+
+    def _scan_files(self) -> None:
         for path, content in iter_source_files(
             self.project_path,
             self.registry.source_extensions(),
@@ -111,7 +125,6 @@ class CodeScanner:
         from .deep import clear_tree_cache
 
         clear_tree_cache()
-        return self.dsa_found, self.design_found
 
     def _project_context(self, language_id: str) -> ProjectContext:
         return ProjectContext(
@@ -243,6 +256,8 @@ class CodeScanner:
         self.parsed_files.setdefault(adapter.language_id, {})[internal_path] = parsed
         for rule_pack in self.registry.rule_packs_for(adapter.language_id):
             self._add_findings(rule_pack.evaluate(parsed), content)
+        self._add_findings(secret_findings(content, report_path, internal_path), content)
+        self._run_custom_rules(adapter.language_id, parsed, content, report_path, internal_path)
 
         for provider in self.registry.signal_providers_for(
             adapter.language_id,
@@ -273,6 +288,41 @@ class CodeScanner:
                         observation.path,
                         observation.evidence,
                     )
+
+    def _run_custom_rules(
+        self,
+        language_id: str,
+        parsed: ParsedFile,
+        content: str,
+        report_path: str,
+        internal_path: str,
+    ) -> None:
+        rules = [rule for rule in self.configuration.custom_rules if rule.applies_to(language_id)]
+        if not rules:
+            return
+        code_text = getattr(parsed.facts, "code_text", None)
+        if language_id == "python" or not isinstance(code_text, str) or len(code_text) != len(
+            content
+        ):
+            # Python's signal text is lower-cased; re-blank with case kept.
+            code_text, _ = strip_comments_and_strings(content)
+            tail = content[len(code_text) :]
+            if len(code_text) < len(content) and not tail.strip():
+                code_text += tail  # splitlines() dropped the final newline
+            if len(code_text) != len(content):
+                code_text = content  # CRLF or tokenizer failure: fall back to raw text
+        for rule in rules:
+            self._add_findings(
+                custom_rules.evaluate(
+                    rule,
+                    source=content,
+                    code_text=code_text,
+                    display_path=report_path,
+                    identity_path=internal_path,
+                    path_selected=_glob_matches,
+                ),
+                content,
+            )
 
     @staticmethod
     def _record(

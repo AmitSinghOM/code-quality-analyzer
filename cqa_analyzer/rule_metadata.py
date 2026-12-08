@@ -988,6 +988,22 @@ _RULES = (
         "Keep verification on; add a private CA with add_root_certificate.",
         language="rust",
     ),
+    # ---- 4.5.0: language-neutral ------------------------------------------------
+    _rule(
+        "SECRET-001",
+        "hard-coded-credential",
+        "Hard-coded credential",
+        "A credential with an issuer-documented format (AWS access key ID, "
+        "GitHub/GitLab/Slack/npm token, Stripe live key, Google/OpenAI/Anthropic "
+        "API key, private key block) appears in a source file. The report names "
+        "the kind only, never the value.",
+        "security",
+        "warning",
+        "Revoke and rotate the credential, then load it from the environment or "
+        "a secret manager.",
+        language="any",
+        confidence="medium",
+    ),
 )
 
 # --- negative conditions ----------------------------------------------------------
@@ -1019,6 +1035,12 @@ _SQL_NOT_WHEN = (
     "placeholders are constant text and are not assembly.",
     "The literal sits inside a comment: comments are blanked before literals are "
     "located, so they are never evidence.",
+    "Regex-language rules only (not PY-COR-007): the spliced value is a call to a "
+    "sanitizer -- a built-in numeric converter such as Go strconv.Itoa, or a name "
+    "listed under [sql] sanitizers in .code-quality.toml.",
+    "Regex-language rules only (not PY-COR-007): in Go, Java and C printf-style "
+    "formatting, the runtime argument is consumed by a numeric verb "
+    "(%d, %f, %t, %x ...), which cannot produce a quote.",
 )
 _EMPTY_CATCH_NOT_WHEN = (
     "The handler body contains at least one statement; only a body with no "
@@ -1389,6 +1411,15 @@ _NOT_WHEN: dict[str, tuple[str, ...]] = {
         "the argument is a string literal.",
     ),
     "RS-SEC-003": (_SECURITY_TEST_PATH_DOWNGRADE,),
+    "SECRET-001": (
+        "Only issuer formats with a fixed prefix and length are matched; "
+        "generic high-entropy strings are not reported.",
+        "Values containing EXAMPLE, runs of one repeated character, "
+        "1234567890 or XXXXXXXX are treated as placeholders, and a private-key "
+        "header without key material after it is documentation.",
+        "Only files cqa analyzes are read: .env, YAML and other configuration "
+        "files are out of scope.",
+    ),
 }
 
 # CWE anchors and SARIF ``security-severity`` (CVSS-like). The eight dynamic-SQL
@@ -1429,6 +1460,7 @@ _SECURITY_ANCHORS: dict[str, tuple[tuple[str, ...], str]] = {
     "RS-SEC-001": (("CWE-119",), "5.9"),
     "RS-SEC-002": (("CWE-78",), "8.8"),
     "RS-SEC-003": (("CWE-295",), "7.4"),
+    "SECRET-001": (("CWE-798",), "7.5"),
 }
 
 
@@ -1502,6 +1534,11 @@ def rule_metadata(rule_id: str) -> RuleMetadata:
     try:
         return _CATALOG[rule_id]
     except KeyError as error:
+        from .custom_rules import ACTIVE_CUSTOM_RULES  # leaf import; avoids a cycle
+
+        custom = ACTIVE_CUSTOM_RULES.get().get(rule_id)
+        if custom is not None:
+            return custom
         raise ValueError(f"Missing built-in rule metadata for {rule_id}") from error
 
 
@@ -1620,6 +1657,7 @@ _RULE_ANCHORS = MappingProxyType(
         "TS-SEC-002": "ts-sec-002-shell-command-assembled-at-runtime",
         "TS-SEC-003": "ts-sec-003-runtime-value-written-as-html",
         "TS-SEC-004": "ts-sec-004-tls-certificate-verification-disabled",
+        "SECRET-001": "secret-001-hard-coded-credential",
     }
 )
 
@@ -1634,5 +1672,9 @@ def help_url(rule_id: str, version: str) -> str:
     try:
         anchor = _RULE_ANCHORS[rule_id]
     except KeyError as error:
+        from .custom_rules import ACTIVE_CUSTOM_RULES
+
+        if rule_id in ACTIVE_CUSTOM_RULES.get():
+            return f"{RULES_DOCUMENT_URL.format(version=version)}#custom-rules"
         raise ValueError(f"Missing built-in rule documentation anchor for {rule_id}") from error
     return f"{RULES_DOCUMENT_URL.format(version=version)}#{anchor}"

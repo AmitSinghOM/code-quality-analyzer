@@ -7,7 +7,7 @@ branch:
 ```yaml
 repos:
   - repo: https://github.com/AmitSinghOM/code-quality-analyzer
-    rev: v3.5.0
+    rev: v4.5.0
     hooks:
       - id: code-quality-analyzer
 ```

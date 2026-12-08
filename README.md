@@ -83,7 +83,7 @@ pipx install cqa-analyzer            # or: python3 -m pip install cqa-analyzer
 code-quality-analyzer /path/to/project --offline
 ```
 
-The catalog behind it: 95 rules and 62 architecture patterns across eight
+The catalog behind it: 96 rules and 62 architecture patterns across eight
 languages; the test suite reads those three counts from the code so they
 cannot go stale here.
 
@@ -249,8 +249,8 @@ python3 -m pip install --upgrade cqa-analyzer
 python3 -m pip install --upgrade 'cqa-analyzer[deep]'   # with the optional extra
 
 # a specific version
-pipx install --force 'cqa-analyzer==3.5.0'
-python3 -m pip install 'cqa-analyzer==3.5.0'
+pipx install --force 'cqa-analyzer==4.5.0'
+python3 -m pip install 'cqa-analyzer==4.5.0'
 ```
 
 Check with `code-quality-analyzer --version`. If the number does not
@@ -325,7 +325,7 @@ Pin a released tag in `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/AmitSinghOM/code-quality-analyzer
-    rev: v3.5.0
+    rev: v4.5.0
     hooks:
       - id: code-quality-analyzer
 ```

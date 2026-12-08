@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from ..findings import Finding, Location
@@ -42,6 +43,20 @@ _CONCAT_LEFT = re.compile(r"[A-Za-z0-9_)\]]\s*\+\s*\(?\s*$")
 # Literal prefixes the adapters blank together with the quote: C# ``$``/``@``
 # (interpolated/verbatim), Rust ``r#``/``b``/``br#`` (raw/byte strings).
 _PREFIXED_QUOTE = re.compile(r'(?:\$@|@\$|\$|@|br#*|r#*|b)?(["\'`])')
+
+PROJECT_SANITIZERS: ContextVar[frozenset[str]] = ContextVar(
+    "cqa_sql_sanitizers", default=frozenset()
+)
+"""Project-declared escaping or quoting helpers (``[sql] sanitizers`` in
+``.code-quality.toml``). The scanner sets it for the duration of a scan; a
+call to one of these names counts as a constant operand (Semgrep's
+``pattern-sanitizers``). An entry matches the full dotted callee or its last
+segment: ``"Lit"`` matches ``emit.Lit(x)`` and ``Lit(x)``."""
+
+# printf-style verbs whose output cannot contain a quote: integers, floats,
+# booleans and hex. ``%s``, ``%v``, ``%q`` and ``%c`` stay unsafe.
+_PRINTF_VERB = re.compile(r"%(?:%|(\[\d+\])?[-+# 0]*(?:\d+|\*)?(?:\.(?:\d+|\*))?([A-Za-z]))")
+_NUMERIC_VERBS = frozenset("dbBoOxXeEfFgGtiu")
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +98,15 @@ class SqlSyntax:
     """Treat an ``UPPER_SNAKE`` name of three or more characters as a
     constant (Java/Kotlin convention for ``static final`` fields declared in
     another file)."""
+
+    sanitizers: frozenset[str] = frozenset()
+    """Built-in calls whose result cannot carry a quote (Go
+    ``strconv.Itoa``); projects add their own through
+    :data:`PROJECT_SANITIZERS`."""
+
+    printf_verbs: bool = False
+    """The formatting call uses printf verbs, so an argument consumed by a
+    numeric verb (``%d``, ``%f``, ``%t``, ``%x``) is safe whatever it is."""
 
 
 def _no_interpolation(delimiter: str, prefix: str, content: str) -> bool:
@@ -232,9 +256,57 @@ class _Expr:
         if match is None:
             return q, False
         after = self._skip_forward(match.end())
+        if after < len(self.code) and self.code[after] == "(" and self.is_sanitizer(
+            match.group(0)
+        ):
+            close = self._close_paren(after + 1)
+            if close is not None:
+                return close + 1, True
         if after < len(self.code) and self.code[after] in "([":
             return after, False  # call or index: a runtime value
         return match.end(), self.is_const_name(match.group(0))
+
+    def is_sanitizer(self, name: str) -> bool:
+        names = self.syntax.sanitizers | PROJECT_SANITIZERS.get()
+        if not names:
+            return False
+        return any(name == entry or name.endswith("." + entry) for entry in names)
+
+    def _close_paren(self, q: int) -> int | None:
+        """Offset of the ``)`` closing a call whose arguments start at ``q``."""
+        depth = 0
+        while q < len(self.code):
+            if q in self.starts:
+                q = self.starts[q]
+                continue
+            char = self.code[q]
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                if depth == 0:
+                    return q if char == ")" else None
+                depth -= 1
+            q += 1
+        return None
+
+    def _skip_arg(self, q: int) -> int:
+        """Offset of the ``,`` or ``)`` that ends the argument starting at ``q``."""
+        depth = 0
+        while q < len(self.code):
+            if q in self.starts:
+                q = self.starts[q]
+                continue
+            char = self.code[q]
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                if depth == 0:
+                    return q
+                depth -= 1
+            elif char == "," and depth == 0:
+                return q
+            q += 1
+        return q
 
     def chain(self, q: int) -> tuple[int, bool]:
         """Read ``operand (+ operand)*`` from ``q``: ``(end, all_constant)``."""
@@ -270,18 +342,27 @@ class _Expr:
                 return False
             q = match.start()
 
-    def args_constant(self, q: int) -> bool:
-        """True when ``, a, b)`` after a format literal holds only constants."""
+    def args_constant(self, q: int, safe: frozenset[int] = frozenset()) -> bool:
+        """True when ``, a, b)`` after a format literal holds only constants.
+
+        Arguments whose zero-based position is in ``safe`` (consumed by a
+        numeric printf verb) may be anything.
+        """
         q = self._skip_forward(q)
         if q >= len(self.code) or self.code[q] != ",":
             # No arguments: placeholders are inline captures (Rust
             # ``format!("{id}")``) or the call is not understood.
             return False
+        position = 0
         while q < len(self.code) and self.code[q] == ",":
-            q, constant = self.chain(q + 1)
-            if not constant:
-                return False
-            q = self._skip_forward(q)
+            if position in safe:
+                q = self._skip_arg(q + 1)
+            else:
+                q, constant = self.chain(q + 1)
+                if not constant:
+                    return False
+                q = self._skip_forward(q)
+            position += 1
         return q < len(self.code) and self.code[q] == ")"
 
     def _rhs_end(self, q: int) -> int:
@@ -430,12 +511,32 @@ def _built_from_constants(expr: _Expr, start: int, end: int, reason: str) -> boo
     pattern = expr.syntax.format_method
     method = pattern.match(expr.code[end:]) if pattern is not None else None  # ``^``-anchored
     if method is None:
-        return expr.args_constant(end)
+        safe = _numeric_positions(expr.source[start:end]) if expr.syntax.printf_verbs else None
+        return expr.args_constant(end, safe or frozenset())
     q, constant = expr.chain(end + method.end())  # first argument has no comma
     if not constant:
         return False
     q = expr._skip_forward(q)
     return expr.code[q : q + 1] == ")" or expr.args_constant(q)
+
+
+def _numeric_positions(literal: str) -> frozenset[int] | None:
+    """Argument positions consumed by numeric printf verbs, in order.
+
+    ``None`` when the literal uses explicit argument indexes (``%[2]d``) or
+    ``*`` widths, which this positional reading cannot follow.
+    """
+    positions = set()
+    index = 0
+    for match in _PRINTF_VERB.finditer(literal):
+        if match.group(0) == "%%":
+            continue
+        if match.group(1) or "*" in match.group(0):
+            return None
+        if match.group(2) in _NUMERIC_VERBS:
+            positions.add(index)
+        index += 1
+    return frozenset(positions)
 
 
 def dynamic_sql_findings(
@@ -500,6 +601,8 @@ JAVA_SQL = SqlSyntax(
     format_method=re.compile(r"^\s*\.formatted\s*\("),
     immutable_decls=(re.compile(r"\bfinal\b[^=;(){}]*?\b([A-Za-z_]\w*)\s*=(?!=)"),),
     caps_are_constants=True,
+    sanitizers=frozenset({"Integer.toString", "Long.toString"}),
+    printf_verbs=True,
 )
 TYPESCRIPT_SQL = SqlSyntax(
     interpolates=_typescript_interpolates,
@@ -519,6 +622,16 @@ GO_SQL = SqlSyntax(
     format_call=_format_call("fmt.Sprintf", "fmt.Sprint", "fmt.Sprintln"),
     const_decls=(re.compile(r"\bconst\s+([A-Za-z_]\w*)\b"),),
     const_blocks=True,
+    sanitizers=frozenset(
+        {
+            "strconv.Itoa",
+            "strconv.FormatInt",
+            "strconv.FormatUint",
+            "strconv.FormatFloat",
+            "strconv.FormatBool",
+        }
+    ),
+    printf_verbs=True,
 )
 RUST_SQL = SqlSyntax(
     interpolates=NO_INTERPOLATION,  # ``format!("{id}")`` is a formatting call below
@@ -533,6 +646,7 @@ C_SQL = SqlSyntax(
     format_call=_format_call(
         "snprintf", "sprintf", "asprintf", "std::format", "fmt::format", "fmt::sprintf"
     ),
+    printf_verbs=True,
     const_decls=(
         re.compile(r"\bconstexpr\b[^=;(){}]*?\b([A-Za-z_]\w*)\s*(?:\[\s*\])?\s*="),
     ),

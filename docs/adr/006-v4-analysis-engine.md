@@ -1,6 +1,6 @@
 # ADR 006 (draft): A v4 analysis engine for agent-driven review
 
-**Status:** Proposed. Step 4.0 is implemented on branch `feat/v4.0-evidence` (not released). Written 2026-12-08.
+**Status:** Proposed. Steps 4.0 and 4.5 are implemented on branch `feat/v4.5-rules` and ship together as 4.5.0 (not yet published; 4.0.0 is never released on its own). Written 2026-12-08.
 
 ## Context
 
@@ -180,7 +180,8 @@ deterministic and linear in time.
 |---|---|---|
 | 4.0 | `evidence` field, lexical confidence cap, workspace-aware `TS-PKG-001`, test-path policy, file-local constant propagation for `*-COR-002`, speed work | Built on `feat/v4.0-evidence`; results below |
 | 4.0.x | `tree-sitter-language-pack` in place of per-grammar wheels | Deferred: changes every grammar version at once, so it needs its own before/after complexity check |
-| 4.1 | CFG and reaching definitions; project-declared SQL sanitizers; rewrite `COR-001` | Removes the next false-positive groups |
+| 4.5 | Project SQL sanitizers, numeric printf verbs, `[[custom_rules]]`, `--test-rules`, `SECRET-001` | Taken from the six-tool comparison below; done |
+| 5.0 | CFG and reaching definitions (local variables built from sanitizers); rewrite `COR-001` | Removes the next false-positive group: 34 of mf-migrate's 42 remaining warnings |
 | 4.2 | `.scm` rule format; move existing rules over one language at a time | Rules become data that agents can contribute |
 | 4.3 | Winnowing duplication; complexity for TS, Java, Kotlin, C# | Closes the uneven-depth gap |
 | 4.4 | Tags symbol graph, `context` and `repo_map` tools, optional SCIP reader | Gives agents navigation |
@@ -237,10 +238,34 @@ Same five repositories, 3.5.0 against the branch, `--offline --complexity`,
   engine. The new lexer is checked byte-for-byte against the old one on
   2,072 real files and random input (`tests/test_go_lexer_equivalence.py`).
 
-Not taken yet, in order of value: sanitizer declarations (4.1), the
-`ruleid:` / `ok:` annotation format for rule fixtures (with 4.2's `.scm`
-rules), `fix:` templates for mechanical findings, and `pattern-inside` /
-`pattern-not-inside` scoping.
+Not taken yet: `pattern-inside` / `pattern-not-inside` scoping and
+machine-applicable `fix:` edits (4.5 ships a text hint only).
+
+## 4.5: what the six-tool comparison added (2026-12-08)
+
+cqa was compared with Semgrep/Opengrep, ast-grep, CodeQL, SonarQube, Snyk
+Code and Checkmarx One. Everything taken had to fit ADR 004: offline,
+deterministic, stdlib-only, no toolchain.
+
+| Taken | From | What shipped |
+|---|---|---|
+| Sanitizers | Semgrep `pattern-sanitizers` | `[sql] sanitizers` in `.code-quality.toml`; built-in Go `strconv` and Java `Integer/Long.toString`; numeric printf verbs are safe in Go, Java and C |
+| Project rules | Semgrep/Opengrep YAML, ast-grep | `[[custom_rules]]`: regex over blanked code, `pattern_not`, path filters, literal pre-filter, `fix` hint; full baseline/SARIF/policy support |
+| Rule tests | Semgrep `ruleid:` / `ok:` | `--test-rules` checks annotations for custom and built-in rules |
+| Secrets | Snyk, SonarQube, GitHub | `SECRET-001`, issuer formats only; the value never reaches a report or baseline |
+
+Not taken, and why: taint tracking and cross-file data flow (CodeQL,
+Snyk; needs the 5.0 CFG first), dependency CVEs (needs a network database,
+against ADR 004), dashboards and IDE plugins (a server or editor
+integration, outside a CLI).
+
+mf-migrate `GO-COR-002` warnings: 153 (3.5) -> 63 (4.0) -> 63 (4.5, no
+config) -> 42 with `sanitizers = ["emit.Lit", "emit.Hex", "dateLit",
+"tsLit", "schemeSnapshotLit"]`. Of the 42: 34 pass a local variable (for
+example `avg := "NULL"; avg = v`) that only reaching definitions can
+follow, 4 use explicit `%[n]` indexes, 4 concatenate table or column
+variables (`internal/extract/children.go:490`). No `SECRET-001` finding on
+any of the five repositories. Scan times are unchanged within noise.
 
 ## Compatibility
 
